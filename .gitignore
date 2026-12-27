@@ -1,0 +1,9 @@
+dist/
+node_modules/
+*.tsbuildinfo
+.lakeflow/
+*.sqlite
+*.sqlite-*
+*.tgz
+
+inbox/

@@ -1,0 +1,286 @@
+# Pipeline guide
+
+## Sources and progress
+
+`fromRows(array)` treats the array as an append-only log. The connector compares its previous prefix with the new input. For a mutable source that replaces rows, use a snapshot view as shown below.
+
+`jsonFiles(directory)` reads complete, immutable `.jsonl` and `.ndjson` files in filename order per batch. Progress tracks individual filenames, so a file arriving later with an earlier name still gets picked up. Use a temporary extension while writing and rename the file into place once complete. A decoder passed as the second argument can validate each parsed object.
+
+`fileArrivals(directory, { pollMs, signal })` yields the existing filenames on startup, then newly discovered names once per watcher lifetime. The [watch example](../examples/watch.mjs) awaits the current job before polling again. The pipeline checkpoint controls which files contribute new rows across restarts.
+
+A custom connector returns a batch and the cursor for the next read. Give each source a stable identity that captures its configuration. Use plain records and structured-cloneable cursor values.
+
+```ts
+const events = pipeline.connect('events', {
+  id: 'sales/eu',
+  async read(cursor: number = 0) {
+    const page = await readSalesPage(cursor);
+    return { rows: page.records, cursor: page.nextOffset };
+  },
+});
+```
+
+A first read and a full refresh pass `undefined`. Design reads to be repeatable at a given cursor. A successful update commits the cursor and rows together.
+
+### Immutable partitions
+
+Use [`fromPartitions`](../README.md#checkpoint-immutable-partitions) for complete objects such as Parquet files. Give the source an `id` that identifies the location and decoding rules. When either changes, choose a new identity and run a full refresh to rebuild the tables.
+
+- `list()` returns a finite array or async iterable of keys in processing order. The connector lists again on each update. A key can arrive at any position, including before earlier keys.
+- `read(key)` returns all rows in one partition. Return fresh records from each read and use a fresh key for each version of an object. A successful update records each key once, including keys for empty partitions. Repeated listings skip those reads.
+- `maxPartitions` defaults to one. The connector looks ahead for another unseen key to set `hasMore`. It opens that partition on a later update. Keep calling `run()` while `hasMore` is true.
+
+The cursor retains one string per completed partition. The pipeline stores row history separately. Size the batch for the decoded rows in all selected partitions. A failed update leaves the previous cursor in place, so reads should be repeatable.
+
+Use a regular streaming flow to process successive batches. A one-time backfill captures the rows available on its first update. To replay a bounded source, request `fullRefresh` on the first update and drain the remaining partitions with ordinary runs.
+
+For an external destination, use a stable record key as well. In the [replay example](../examples/partition-replay.mjs), the source checkpoint tracks filenames and the Iceberg merge matches order IDs. A restart between the merge and the delivery acknowledgement can send the same rows again. The merge inserts only new IDs, and a SQL query checks the result.
+
+## Bounded streaming
+
+Use a SQLite checkpoint for retained stream history. Choose a compact cursor for a custom source and return `hasMore: true` while another batch is available. Each `run()` is an independent transaction. Continue while the returned update has `hasMore` set. This signal describes pending input at the time of the read. A later arrival can trigger a fresh update.
+
+```ts
+import { Pipeline, jsonFiles } from 'lakeflow-typescript';
+
+const pipeline = new Pipeline('counts', { checkpoint: '.lakeflow/counts.sqlite' });
+const source = pipeline.connect('events', jsonFiles('inbox', { batchSize: 5000 }));
+const clean = pipeline.streamingTable('clean', source, rows => rows, { batchSize: 5000 });
+const total = pipeline.aggregate('total', clean, { count: 0 }, acc => ({ count: acc.count + 1 }));
+
+for (;;) {
+  const update = await pipeline.run();
+  if (!update.hasMore) break;
+}
+console.log(pipeline.read(total));
+for (const batch of pipeline.scan(clean, { offset: 100, limit: 5000, batchSize: 500 })) {
+  console.log(batch.length);
+}
+```
+
+| Operation | Unit of work |
+| --- | --- |
+| `fromPartitions({ id, list, read, maxPartitions })` | Open up to `maxPartitions` new partitions per update. The default is one. |
+| `jsonFiles(dir, { batchSize, decode })` | Up to this many records per update across complete files. A partial file resumes at its byte offset, with size and modification time checked on restart. |
+| `deltaChanges(dir, { keys, maxCommits })` | Up to this many complete Delta versions per update. |
+| `icebergChanges(dir, { keys, maxCommits })` | Up to this many main-branch snapshots per update. Snapshot bootstrap reads the whole starting snapshot. |
+| `streamingTable` and `appendFlow` with `{ batchSize }` | Maximum input rows per flow per update. A one-time backfill records its end on its first update, then drains that prefix across runs. |
+| `aggregate(name, stream, initial, reduce)` | Fold each new row into one accumulator record. A new aggregate backfills existing rows in pages. A full refresh starts with the initial value. |
+| `scan(table, { offset, limit, batchSize })` | Yield detached arrays from a zero-based offset. The default batch size is 1,024. A concurrent commit invalidates a scan so callers can restart on a consistent version. |
+| `deliver(name, stream, write, { batchSize })` | Write and acknowledge each batch separately. The next attempt resumes at the first unacknowledged row. The default passes all pending rows together. |
+
+Before writing, `deliver()` checks the selected stream and its inputs against the saved pipeline revision, source identities, expectations and committed flows. A dedicated delivery worker can declare just that part of the graph. Keep the same revision and upstream definitions across workers. You can tune the batch size between attempts.
+
+Pick sizes based on row width, flow fan-out, and sink capacity. Commit limits preserve every change within a single source commit. Output expansion is controlled by your transform. With bounded inputs, ordinary streaming transforms and compact accumulators work on a batch at a time. The largest record, a complete source commit, and the cursor metadata still need to fit in memory. File cursors retain one name per consumed file. `fromRows` keeps the input prefix for validation. Full views, AUTO CDC, snapshot imports, `read()`, and the in-memory backend can use memory proportional to retained data. Choose `scan()` for large results.
+
+When rebuilding with a bounded source, pass `fullRefresh: true` on the first call and use regular updates to finish the backlog. Each batch becomes visible on commit. Use a separate checkpoint during a rebuild if readers need the previous complete result throughout.
+
+### Read individual rows
+
+`pipeline.rows(dataset, options)` yields one detached record at a time from a paged scan.
+It accepts the same `offset`, `limit` and `batchSize` as `scan()`. Use a fresh iterator for each pass.
+For example, the following source reads up to 500 records per page each time a Beam pipeline runs.
+
+```ts
+import { Pipeline as Beam } from 'beam-typescript';
+
+const payments = new Beam().from(() => pipeline.rows(clean, { batchSize: 500 }));
+for await (const payment of payments) console.log(payment);
+```
+
+For incremental delivery with an acknowledged position, use `pipeline.deliver()`.
+
+### Checkpoint layout
+
+SQLite stores rows in pages of up to 1,024 records per dataset. A short transaction writes new pages and progress together. Updates that replace a view also replace its pages. The first successful update with a legacy single-blob checkpoint upgrades it in place, preserving stream offsets, delivery progress, and event history. Budget memory for that one-time read and keep a backup when switching versions. Use the new build for all writers after migration. A full refresh can rebuild directly from available inputs.
+
+## Flows and backfills
+
+Each named flow tracks its own position. New flows start at the beginning of their source. An ordinary flow reads every new batch. A one-time flow runs on its first update and again on full refresh, following the [Lakeflow flow model](https://docs.databricks.com/aws/en/ldp/concepts/flows).
+
+```ts
+const all = pipeline.createStreamingTable<Order>('orders');
+pipeline.appendFlow('current', all, liveOrders, rows => rows);
+pipeline.appendFlow('backfill', all, historicalOrders, rows => rows, { once: true });
+```
+
+Use disjoint inputs for a union. A materialized view receives complete tables in the same order as its dependency list. A temporary view lasts for one update, so it works well for joins, filtered inputs and snapshot reads.
+
+## Data quality and recovery
+
+A rule with action `warn` keeps the row, `drop` filters the row, and `fail` rolls back the update. Each rule counts its own passes and failures. A row matching multiple drop rules counts once toward the dataset's dropped total. Review the [expectation semantics](https://docs.databricks.com/aws/en/ldp/expectations) and the [orders example](../examples/orders.mts).
+
+```ts
+const pipeline = new Pipeline('billing', {
+  checkpoint: '.lakeflow/billing.sqlite',
+  revision: '1',
+});
+```
+
+A checkpoint file can hold several independently named pipelines. Each update reads its starting version, evaluates the graph, and compares versions under a SQLite write lock. If another update wins, retry from the latest committed state. `pipeline.history(10)` returns the ten most recent attempts, newest first. Metrics for rolled-back attempts describe the work attempted. `pipeline.read(table)` always returns a detached copy of the latest committed rows.
+
+Adding a dataset or a new flow preserves existing progress. When changing an existing callback's meaning, increment `revision` and use `await pipeline.run({ fullRefresh: true })`. A full refresh rebuilds from available sources and atomically replaces the prior state on success. Keep historical input available for a complete replay. Use trusted local checkpoint files and plan disk space for retained rows, cursor data, and update history.
+
+## Change feeds
+
+Choose `storedAs: 1` for current state or `storedAs: 2` for history. Use a nonempty key list and a consistent sequence type of finite number, bigint, or string. Strings sort lexicographically. A key and sequence identify a unique change. Identical duplicate events collapse and conflicting events raise an error.
+
+```ts
+const feed = pipeline.connect('changes', fromRows([
+  { id: 1, sequence: 1, city: 'Lima', op: 'insert' },
+  { id: 1, sequence: 6, city: null, op: 'delete' },
+  { id: 1, sequence: 5, city: 'Quito', op: 'update' },
+]));
+const history = pipeline.autoCdc('customers', feed, {
+  keys: ['id'],
+  sequenceBy: row => row.sequence,
+  applyAsDeletes: row => row.op === 'delete',
+  except: ['sequence', 'op'],
+  storedAs: 2,
+});
+await pipeline.run();
+console.log(pipeline.read(history));
+```
+
+The two versions are Lima on `[1, 5)` and Quito on `[5, 6)`. An active row has `__END_AT: null`. The engine indexes events by key and replays changed keys in sequence order. A delete closes the current version. An upsert preserves omitted fields. Set `ignoreNullUpdates: true` to retain existing values when partial updates contain nulls.
+
+## Snapshots
+
+For complete extracts, stage the rows and version from the same consistent snapshot. Supply increasing versions. A repeated version with identical rows is safe to replay.
+
+```ts
+const snapshot = pipeline.temporaryView('extract', [], () => batch.rows);
+const customers = pipeline.autoCdcFromSnapshot('customers', snapshot, {
+  keys: ['id'],
+  version: () => batch.version,
+  storedAs: 2,
+});
+```
+
+Each extract contains one row per key. Missing keys become deletes. Unchanged keys keep their original start version. A full refresh starts history with the supplied extract.
+
+## Spark SQL
+
+Install `spark-sql` for embedded queries.
+
+```ts
+import { sql } from 'lakeflow-typescript/sql';
+
+const summary = pipeline.materializedView('summary', [orders], rows =>
+  sql('SELECT count(*) AS n FROM orders WHERE cents >= $1', {
+    orders: { columns: [{ name: 'cents', type: 'integer' }], rows },
+  }, [100]),
+);
+```
+
+Column definitions let SQL process empty batches. The query returns named records and preserves exact bigint values.
+
+## Follow a shared Delta table
+
+Use `sharedDeltaChanges` from `lakeflow-typescript/sharing` with an OpenSharing recipient.
+The provider enables Change Data Feed on the source and shares its history.
+The client holds the recipient profile. The connector reads through its public methods,
+so Lakeflow can load this adapter with its built-in dependencies alone.
+
+```ts
+import { readFile } from 'node:fs/promises';
+import { SharingClient } from 'opensharing-typescript/client';
+import { Pipeline } from 'lakeflow-typescript';
+import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
+
+const client = new SharingClient(await readFile('retailer.share', 'utf8'));
+const table = { share: 'store', schema: 'sales', name: 'orders' };
+const job = new Pipeline('orders', { checkpoint: '.lakeflow/shared.sqlite' });
+const feed = job.connect('changes', sharedDeltaChanges(client, table, {
+  keys: ['id'], start: 0n, maxCommits: 10,
+}));
+const current = job.autoCdc('current', feed, {
+  keys: ['id'],
+  sequenceBy: row => row._commit_version,
+  applyAsDeletes: row => row._change_type === 'delete',
+  except: ['_change_type', '_commit_version', '_commit_timestamp'],
+});
+
+for (;;) {
+  const update = await job.run();
+  if (!update.hasMore) break;
+}
+for (const order of job.rows(current)) console.log(order);
+```
+
+`start` is inclusive and defaults to `0n`. Choose a retained version with Change Data Feed
+enabled. Shared version bounds fit safe JavaScript integers. The cursor and each row retain
+the version as a `bigint`. Set `maxCommits` to limit each update to whole versions, including
+empty commits. Pass `signal` alongside `keys` to cancel requests.
+
+Choose unique business columns as keys for local and shared Delta changes. Lakeflow reserves
+`_change_type`, `_commit_version` and `_commit_timestamp` for feed metadata. Each committed
+cursor records the registration ID and last complete version. Reopen the same checkpoint
+after an interrupted request. A replacement registration or a lower version calls for a
+full refresh and reconciliation of downstream tables.
+
+## Iceberg and Delta Lake
+
+Install `iceberg-typescript` and `delta-typescript` for the [runnable round trip](../examples/lakehouse.mjs). The adapters load through separate package exports so each can also be used alone. The integration suite exercises Iceberg TypeScript 0.13.0 and Delta TypeScript 0.8.0.
+
+### Incremental reads and writes
+
+Use existing tables with compatible columns and a unique, stable key. For a mirror, start with an empty destination and a fresh checkpoint. This example applies inserts, updates and deletes to Iceberg in a single merge per delivered batch.
+
+```ts
+import { Pipeline } from 'lakeflow-typescript';
+import { deltaChanges, mergeDelta } from 'lakeflow-typescript/delta';
+import { icebergChanges, mergeIceberg } from 'lakeflow-typescript/iceberg';
+import { LocalTable } from 'iceberg-typescript/table';
+import { openTable } from 'delta-typescript';
+
+const keys = ['id'];
+const pipeline = new Pipeline('orders', { checkpoint: '.lakeflow/orders.sqlite' });
+const feed = pipeline.connect('delta', deltaChanges('./input', { keys }));
+await pipeline.run();
+await pipeline.deliver('iceberg_mirror', feed, async rows =>
+  mergeIceberg(await LocalTable.open('./mirror'), rows, keys),
+);
+```
+
+To read the Iceberg mirror and apply its changes to another Delta table, use a separate pipeline and destination.
+
+```ts
+const back = new Pipeline('verification', { checkpoint: '.lakeflow/orders.sqlite' });
+const changes = back.connect('iceberg', icebergChanges('./mirror', { keys }));
+await back.run();
+await back.deliver('delta_copy', changes, async rows =>
+  mergeDelta(await openTable('./output'), rows, keys),
+);
+```
+
+Use matching key lists on the connector and merge. Each change carries a complete row and metadata. Both adapters use `_change_type` (insert, update_postimage, or delete), `_commit_version` (bigint), and `_commit_timestamp` (Date). Iceberg also supplies `_snapshot_id`. Reserve these names for feed metadata. Merge helpers project the destination columns, use the latest event per key, preserve unrelated rows and skip identical updates. They expect compatible field names and values. Use a streaming transform for column conversions and preserve the change metadata.
+
+For AUTO CDC, sequence by `row._commit_version`, apply deletes with `row._change_type === 'delete'`, and exclude the feed metadata through `except`. This keeps every intermediate version available for SCD Type 2 history.
+
+### Source boundaries
+
+- **Delta** — Enable change data feed for the requested range. `deltaChanges(path, { keys, start: 0n })` starts at the given [inclusive Delta version](https://docs.delta.io/delta-change-data-feed/). Keyed mode reconciles deletes and inserts in one commit, including overwrite carryovers and primary key changes. Each key can have one before-image and one after-image per commit. The original `deltaChanges(path, 0n)` form returns the feed with update preimages filtered out.
+- **Iceberg** — The local v2 and v3 adapter follows the main branch. It resumes after the stored snapshot, checks table identity, and uses the [snapshot sequence number](https://iceberg.apache.org/spec/) for ordering. Default history mode reads the retained changelog. For an initial load after older snapshots expire, use `icebergChanges(path, { keys, initial: 'snapshot' })` to start from live rows and follow subsequent changes. Retain the previous checkpoint snapshot for incremental reads.
+- **Recovery** — Keep a single writer per destination. The source commits before delivery. Each stream and delivery name has an independent position. `deliver` advances it after the callback succeeds and returns the number of delivered events. A process exit after a target commit can replay that batch. The merge helpers are designed for this at-least-once behavior. Keep the same delivery name for retries and open the latest target handle inside each callback. A full refresh resets delivery positions. After a source replacement or history reset, reconcile the full destination with a complete publication.
+
+### Complete table publication
+
+Use `publishIceberg(table, rows)` or `publishDelta(table, rows)` for a dedicated output table. Each replaces the whole target in a separate native transaction. Empty results clear the target, and partitioned writes remove stale partitions. Open a fresh target handle when retrying a publication.
+
+A standard Delta table can supply a complete snapshot with the default table settings.
+
+```ts
+import { publishIceberg } from 'lakeflow-typescript/iceberg';
+
+const batch = new Pipeline('daily');
+const orders = batch.materializedView('orders', [], async () => (await openTable('./input')).read());
+await batch.run();
+await publishIceberg(await LocalTable.open('./daily'), batch.read(orders));
+```
+
+For Iceberg input, use `Array.fromAsync((await LocalTable.open('./input')).scan())` in the view and publish its rows with `publishDelta`.
+
+## Job execution
+
+`runJob(tasks, { concurrency: 4 })` runs independent tasks concurrently. Each callback receives `attempt` and an `upstream` map of direct dependency results. `retries` counts extra attempts, and `retryDelayMs` controls the wait between attempts. The default `allSucceeded` condition requires all dependencies to succeed. Use `anyFailed` for recovery tasks and `allDone` for cleanup. Inspect the returned job status and task results for outcomes, errors and attempt counts.

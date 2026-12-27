@@ -1,0 +1,80 @@
+{
+  "name": "lakeflow-typescript",
+  "version": "0.1.0",
+  "description": "Run incremental data pipelines, track change history and orchestrate jobs locally in TypeScript.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./sql": {
+      "types": "./dist/sql.d.ts",
+      "default": "./dist/sql.js"
+    },
+    "./delta": {
+      "types": "./dist/delta.d.ts",
+      "default": "./dist/delta.js"
+    },
+    "./sharing": {
+      "types": "./dist/sharing.d.ts",
+      "default": "./dist/sharing.js"
+    },
+    "./iceberg": {
+      "types": "./dist/iceberg.d.ts",
+      "default": "./dist/iceberg.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "lakeflow": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "examples",
+    "docs",
+    "FEATURES.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "npm run build && npm run typecheck && node --test test/*.test.mjs",
+    "example": "npm run build && node --experimental-strip-types examples/orders.mts",
+    "format": "prettier --write src benchmarks scripts test examples package.json",
+    "format:check": "prettier --check src benchmarks scripts test examples package.json",
+    "prepack": "npm run build",
+    "test:local": "node scripts/test-local.mjs",
+    "example:lakehouse": "npm run build && node examples/lakehouse.mjs",
+    "bench:stream": "npm run build && node --max-old-space-size=64 --max-semi-space-size=4 benchmarks/streaming.mjs"
+  },
+  "peerDependencies": {
+    "delta-typescript": ">=0.1.0",
+    "spark-sql": ">=0.1.0",
+    "iceberg-typescript": ">=0.7.0"
+  },
+  "peerDependenciesMeta": {
+    "delta-typescript": {
+      "optional": true
+    },
+    "spark-sql": {
+      "optional": true
+    },
+    "iceberg-typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": ">=22.15.0",
+    "delta-typescript": ">=0.1.0",
+    "spark-sql": ">=0.1.0",
+    "prettier": ">=3.0.0",
+    "typescript": ">=5.9.0",
+    "iceberg-typescript": ">=0.7.0"
+  }
+}

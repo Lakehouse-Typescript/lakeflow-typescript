@@ -1,0 +1,33 @@
+export {
+  Pipeline,
+  type Dataset,
+  type PipelineOptions,
+  type BatchOptions,
+  type ScanOptions,
+  type PlanStep,
+  type Stream,
+  type TableOptions,
+} from './pipeline.js';
+export {
+  type JsonFileOptions,
+  type PartitionOptions,
+  fromPartitions,
+  fileArrivals,
+  fromRows,
+  jsonFiles,
+  type Batch,
+  type Connector,
+  type Awaitable,
+} from './connect.js';
+export { expect, type Action, type Expectation, type Metrics } from './quality.js';
+export {
+  runJob,
+  type JobResult,
+  type Task,
+  type TaskContext,
+  type TaskResult,
+  type TaskStatus,
+} from './jobs.js';
+export type { Sequence, ChangeOptions, SnapshotOptions, Versioned } from './cdc.js';
+export type { Update } from './checkpoint.js';
+export type { TableChange } from './merge.js';

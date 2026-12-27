@@ -1,0 +1,92 @@
+import { Pipeline, fromRows, fromPartitions, expect, jsonFiles } from 'lakeflow-typescript';
+import { sql } from 'lakeflow-typescript/sql';
+import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow-typescript/delta';
+import { createTable, openTable, s } from 'delta-typescript';
+import { LocalTable } from 'iceberg-typescript/table';
+import { defineSchema, required } from 'iceberg-typescript';
+import { icebergChanges, mergeIceberg, publishIceberg } from 'lakeflow-typescript/iceberg';
+
+const p = new Pipeline('types');
+const input = p.connect('events', fromRows([{ id: 1, op: 'upsert', seq: 5 }]));
+const projected = p.streamingTable('map', input, (rows) => rows.map((row) => ({ value: row.id })));
+const total = p.materializedView('sum', [input, projected], (events, values) => [
+  { value: values[0]!.value + events[0]!.seq },
+]);
+const sum: number = p.read(total)[0]!.value;
+const versions = p.autoCdc('changes', input, {
+  keys: ['id'],
+  sequenceBy: (row) => row.seq,
+  storedAs: 2,
+  except: ['op', 'seq'],
+  applyAsDeletes: (row) => row.op === 'delete',
+});
+const start: number = p.read(versions)[0]!.__START_AT;
+const id: number = p.read(versions)[0]!.id;
+// @ts-expect-error Removed columns stay out of the result.
+p.read(versions)[0]!.op;
+// @ts-expect-error Materialized results support replacement and require a batch read.
+p.streamingTable('bad', total, (rows) => rows);
+// @ts-expect-error CDC keys must exist in the feed.
+p.autoCdc('bad_key', input, { keys: ['missing'], sequenceBy: (row) => row.seq });
+const target = p.createStreamingTable<{ value: number }>('numbers');
+// @ts-expect-error Append flow output must match the target.
+p.appendFlow('invalid', target, input, (rows) => rows);
+const good = p.streamingTable('valid', projected, (rows) => rows, {
+  expectations: [expect<{ value: number }>('ok', (row) => row.value > 0)],
+});
+p.materializedView('counts', [good], (rows) =>
+  sql('SELECT count(*) AS n FROM vals', {
+    vals: { columns: [{ name: 'value', type: 'integer' }], rows },
+  }),
+);
+const table = await createTable('target', s.struct({ value: s.integer() }));
+await publishDelta(table, p.read(good));
+
+const ice = await LocalTable.create('ice', defineSchema([required('value', 'int')]));
+const published: LocalTable = await publishIceberg(ice, p.read(good));
+const icebergFeed = p.connect('iceberg', icebergChanges('ice', { keys: ['value'] }));
+const snapshotId: bigint = p.read(icebergFeed)[0]!._snapshot_id;
+const deltaFeed = p.connect('delta', deltaChanges('target', { keys: ['value'] }));
+const commit: bigint = p.read(deltaFeed)[0]!._commit_version;
+const current = p.autoCdc('latest', icebergFeed, {
+  keys: ['value'],
+  sequenceBy: (r) => r._commit_version,
+  applyAsDeletes: (r) => r._change_type === 'delete',
+  except: ['_change_type', '_commit_version', '_commit_timestamp', '_snapshot_id'],
+});
+await publishIceberg(published, p.read(current));
+
+const deltaTarget = await openTable('dynamic');
+await publishDelta(deltaTarget, p.read(current));
+
+await p.deliver('copy_ice', icebergFeed, (rows) => mergeDelta(table, rows, ['value']));
+await p.deliver('copy_delta', deltaFeed, (rows) => mergeIceberg(ice, rows, ['value']));
+// @ts-expect-error A delivery offset needs an append-only source.
+await p.deliver('bad', total, () => {});
+
+const summary = p.aggregate('summary', good, { sum: 0 }, (acc, row) => ({ sum: acc.sum + row.value }));
+for (const batch of p.scan(summary, { batchSize: 10 })) {
+  const value: number = batch[0]!.sum;
+}
+const bounded = p.connect(
+  'bounded',
+  jsonFiles('inbox', { batchSize: 100, decode: (value) => ({ name: String(value) }) }),
+);
+await p.deliver('bounded', bounded, (rows) => rows.map((row) => row.name.toLowerCase()), { batchSize: 10 });
+
+const archive = p.connect(
+  'archive',
+  fromPartitions({
+    id: 'sales',
+    async *list() {
+      yield '2026-12.parquet';
+    },
+    async read(key) {
+      return [{ key, cents: 1n }] as const;
+    },
+  }),
+);
+const archivedCents: bigint = p.read(archive)[0]!.cents;
+// @ts-expect-error A partition reader returns a collection of records.
+fromPartitions({ id: 'bad', list: () => ['file'], read: () => 1 });
+void archivedCents;

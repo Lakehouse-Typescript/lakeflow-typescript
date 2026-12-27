@@ -1,0 +1,229 @@
+import { open, readdir } from 'node:fs/promises';
+import { positiveSize } from './tables.js';
+import { checkName } from './graph.js';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+
+export type Awaitable<T> = T | Promise<T>;
+
+export interface Batch<T extends object, Cursor> {
+  rows: readonly T[];
+  cursor: Cursor;
+  /** A bounded read stopped with more input available. */
+  hasMore?: boolean;
+}
+
+/** A cursor always points immediately past the last batch committed by the pipeline. */
+export interface Connector<T extends object, Cursor> {
+  id: string;
+  read(cursor: Cursor | undefined): Awaitable<Batch<T, Cursor>>;
+}
+
+export function fromRows<T extends object>(
+  input: readonly T[] | (() => Awaitable<readonly T[]>),
+): Connector<T, readonly T[]> {
+  return {
+    id: 'rows',
+    async read(previous = []) {
+      const rows = structuredClone(typeof input === 'function' ? await input() : input);
+      if (!Array.isArray(rows) || !isDeepStrictEqual(previous, rows.slice(0, previous.length))) {
+        throw new Error('Append-only input changed. Use a full refresh to replay it.');
+      }
+      return { rows: rows.slice(previous.length), cursor: rows };
+    },
+  };
+}
+
+export interface PartitionOptions<T extends object> {
+  /** Stable identity of the input and its decoding rules. */
+  id: string;
+  /** Enumerate immutable partition keys in processing order. */
+  list(): Awaitable<readonly string[] | AsyncIterable<string>>;
+  read(key: string): Awaitable<readonly T[]>;
+  /** Maximum new partitions to open per update. Defaults to one. */
+  maxPartitions?: number;
+}
+
+/** Checkpoint completed partition keys alongside the committed rows. */
+export function fromPartitions<T extends object>(
+  options: PartitionOptions<T>,
+): Connector<T, readonly string[]> {
+  checkName(options.id);
+  const limit = positiveSize(options.maxPartitions ?? 1);
+  return {
+    id: JSON.stringify(['partitions', options.id]),
+    async read(cursor = []) {
+      const seen = new Set(cursor);
+      const rows: T[] = [];
+      let opened = 0;
+      const keys = await options.list();
+      if (typeof keys === 'string') throw new TypeError('Expected a listing of partition keys');
+      // Scan local manifests synchronously, including long prefixes of completed keys.
+      const listing =
+        Symbol.asyncIterator in keys
+          ? { remote: keys[Symbol.asyncIterator]() }
+          : { local: keys[Symbol.iterator]() };
+      let exhausted = false;
+      try {
+        for (;;) {
+          const item = listing.remote ? await listing.remote.next() : listing.local.next();
+          if (item.done) {
+            exhausted = true;
+            return { rows, cursor: [...seen] };
+          }
+          const key = item.value;
+          if (typeof key !== 'string' || !key.length)
+            throw new TypeError('Expected a nonempty partition key');
+          if (seen.has(key)) continue;
+          // Look ahead just far enough to distinguish another partition from repeated keys.
+          if (opened === limit) return { rows, cursor: [...seen], hasMore: true };
+          const batch = await options.read(key);
+          if (!Array.isArray(batch)) throw new TypeError('Expected an array of partition rows');
+          for (const row of batch) rows.push(row);
+          seen.add(key);
+          opened++;
+        }
+      } finally {
+        if (!exhausted) await listing.remote?.return?.();
+      }
+    },
+  };
+}
+
+interface PartialFile {
+  name: string;
+  offset: number;
+  line: number;
+  size: number;
+  modified: number;
+}
+
+type FileCursor = string[] | { seen: string[]; partial: PartialFile };
+export interface JsonFileOptions<T> {
+  batchSize: number;
+  decode?: (value: unknown) => T;
+}
+
+// Byte offsets keep resume points exact for CRLF, Unicode, and a final unterminated record.
+async function* lines(path: string, partial?: PartialFile) {
+  const file = await open(path, 'r');
+  try {
+    const { size, mtimeMs: modified } = await file.stat();
+    if (partial && (size !== partial.size || modified !== partial.modified)) {
+      throw new Error(`Partially consumed file changed: ${partial.name}`);
+    }
+    let offset = partial?.offset ?? 0;
+    let line = partial?.line ?? 0;
+    let parts: Buffer[] = [];
+    for await (const chunk of file.createReadStream({ start: offset, autoClose: false })) {
+      let start = 0;
+      for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+        const piece = chunk.subarray(start, end);
+        const bytes = parts.length ? Buffer.concat([...parts, piece]) : piece;
+        parts = [];
+        offset += bytes.length + 1;
+        yield { text: bytes.toString('utf8'), line: ++line, offset, size, modified };
+        start = end + 1;
+      }
+      if (start < chunk.length) parts.push(chunk.subarray(start));
+    }
+    if (parts.length)
+      yield { text: Buffer.concat(parts).toString('utf8'), line: ++line, offset: size, size, modified };
+  } finally {
+    await file.close();
+  }
+}
+
+/** Discover immutable .jsonl and .ndjson files by name, including late arrivals. */
+export function jsonFiles<T extends object = Record<string, unknown>>(
+  directory: string,
+  decode?: (value: unknown) => T,
+): Connector<T, string[]>;
+export function jsonFiles<T extends object = Record<string, unknown>>(
+  directory: string,
+  options: JsonFileOptions<T>,
+): Connector<T, FileCursor>;
+export function jsonFiles<T extends object>(
+  directory: string,
+  options: JsonFileOptions<T> | ((value: unknown) => T) = (value) => value as T,
+): Connector<T, FileCursor> {
+  const root = resolve(directory);
+  const decode = typeof options === 'function' ? options : (options.decode ?? ((value) => value as T));
+  const limit = typeof options === 'function' ? Infinity : positiveSize(options.batchSize);
+  return {
+    id: 'jsonFiles:' + root,
+    async read(cursor = []) {
+      const seen = new Set(Array.isArray(cursor) ? cursor : cursor.seen);
+      const partial = Array.isArray(cursor) ? undefined : cursor.partial;
+      const rows: T[] = [];
+      const files = (await listFiles(root)).filter((name) => !seen.has(name));
+      if (partial) {
+        const index = files.indexOf(partial.name);
+        if (index < 0) throw new Error(`Missing partially consumed file: ${partial.name}`);
+        files.splice(index, 1);
+        files.unshift(partial.name);
+      }
+      for (const [index, name] of files.entries()) {
+        for await (const { text, line, offset, size, modified } of lines(
+          join(root, name),
+          partial?.name === name ? partial : undefined,
+        )) {
+          if (!text.trim()) continue;
+          try {
+            const row = decode(JSON.parse(text));
+            if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Expected a record');
+            rows.push(row);
+          } catch (cause) {
+            throw new Error(`Invalid record in ${name}:${line}`, { cause });
+          }
+          if (rows.length === limit) {
+            if (offset < size)
+              return {
+                rows,
+                cursor: { seen: [...seen], partial: { name, line, offset, size, modified } },
+                hasMore: true,
+              };
+            seen.add(name);
+            return { rows, cursor: [...seen], hasMore: index + 1 < files.length };
+          }
+        }
+        seen.add(name);
+      }
+      return { rows, cursor: [...seen] };
+    },
+  };
+}
+
+async function listFiles(root: string) {
+  const entries = await readdir(root, { withFileTypes: true });
+  return entries
+    .filter((e) => e.isFile() && /\.(jsonl|ndjson)$/i.test(e.name))
+    .map((e) => e.name)
+    .sort();
+}
+
+/** Yield existing and newly discovered file names. A consumer controls the pace of job runs. */
+export async function* fileArrivals(
+  directory: string,
+  { pollMs = 1000, signal }: { pollMs?: number; signal?: AbortSignal } = {},
+): AsyncGenerator<string[]> {
+  if (!Number.isInteger(pollMs) || pollMs < 1 || pollMs > 2147483647)
+    throw new Error('Invalid poll interval');
+  const root = resolve(directory);
+  const seen = new Set<string>();
+  while (!signal?.aborted) {
+    const names = (await listFiles(root)).filter((name) => !seen.has(name));
+    if (signal?.aborted) return;
+    if (names.length) {
+      for (const name of names) seen.add(name);
+      yield names;
+    }
+    try {
+      await delay(pollMs, undefined, { signal });
+    } catch (error) {
+      if (signal?.aborted) return;
+      throw error;
+    }
+  }
+}
