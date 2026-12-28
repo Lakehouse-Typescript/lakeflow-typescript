@@ -5,15 +5,17 @@ import {
   validateCdc,
   type ChangeOptions,
   type ChangeCursor,
-  type ChangeBatch,
+  type KeyHistory,
   type Snapshot,
   type Sequence,
   type SnapshotOptions,
   type Versioned,
 } from './cdc.js';
 import { Checkpoint, type State, type Update } from './checkpoint.js';
+import type { PendingChanges } from './keyed.js';
 import { pageSize, positiveSize } from './tables.js';
 import type { Awaitable, Connector } from './connect.js';
+import { checkAccumulator, groupedAggregate } from './grouped.js';
 import { checkName, planSteps } from './graph.js';
 import { validateRows, type Expectation, type Metrics } from './quality.js';
 
@@ -21,6 +23,7 @@ type Kind =
   | 'source'
   | 'streamingTable'
   | 'aggregate'
+  | 'aggregateByKey'
   | 'materializedView'
   | 'temporaryView'
   | 'autoCdc'
@@ -72,7 +75,7 @@ interface Node {
   flows: Flow[];
   checks: readonly Expectation<object>[];
   settings: object;
-  evaluate: (state: State) => Awaitable<readonly object[] | ChangeBatch>;
+  evaluate: (state: State, metrics: Metrics) => Awaitable<readonly object[] | PendingChanges | undefined>;
 }
 
 export class Pipeline {
@@ -134,8 +137,33 @@ export class Pipeline {
       name,
       'source',
       [],
-      async (state) => {
-        const batch = await connector.read(state.cursors.get(name) as C | undefined);
+      async (state, metrics) => {
+        const cursor = state.cursors.get(name) as C | undefined;
+        if (connector.openChanges && !state.tables.pending.has(name)) {
+          const stage = this.store.staging(state);
+          if (stage) {
+            const definition = state.definitions.get('dataset:' + name)!;
+            const refresh = Boolean(state.fullRefresh);
+            const feed = await connector.openChanges(
+              cursor,
+              stage.pendingEnd(name, definition, cursor, refresh),
+            );
+            await stage.ingest(
+              name,
+              definition,
+              cursor,
+              feed,
+              state.tables,
+              this.nodes.get(name)!.checks,
+              metrics,
+              refresh,
+            );
+            state.cursors.set(name, structuredClone(feed.cursor));
+            if (feed.hasMore) state.hasMore = true;
+            return;
+          }
+        }
+        const batch = await connector.read(cursor);
         if (batch.cursor === undefined) throw new Error(`Missing cursor for ${name}`);
         state.cursors.set(name, structuredClone(batch.cursor));
         if (batch.hasMore) state.hasMore = true;
@@ -251,6 +279,37 @@ export class Pipeline {
     });
   }
 
+  /** Reduce new rows by key and persist only groups touched in this update. */
+  aggregateByKey<I extends object, K extends Extract<keyof I, string>, A extends object>(
+    name: string,
+    source: Stream<I>,
+    keys: readonly K[],
+    initial: A,
+    reduce: (accumulator: A, row: Readonly<I>) => A,
+    options: BatchOptions = {},
+  ) {
+    this.assertStream(source);
+    const fields = [...keys];
+    if (!fields.length || new Set(fields).size !== fields.length)
+      throw new Error('Grouping requires distinct keys');
+    for (const field of fields) checkName(field);
+    checkAccumulator(initial, fields, name);
+    const seed = structuredClone(initial);
+    const size = positiveSize(options.batchSize ?? pageSize);
+    return this.add<Pick<I, K> & A, 'aggregateByKey'>(
+      name,
+      'aggregateByKey',
+      [source],
+      (state, metrics) => {
+        const count = state.tables.size(source.name) - ((state.cursors.get(name) as number | undefined) ?? 0);
+        if (count > size) this.store.staging(state);
+        return groupedAggregate(state, metrics, source.name, fields, seed, reduce, size);
+      },
+      {},
+      { keys: fields },
+    );
+  }
+
   materializedView<const D extends readonly Dataset[], T extends object>(
     name: string,
     inputs: D,
@@ -309,6 +368,34 @@ export class Pipeline {
       (state) => {
         const previous = state.cursors.get(name) as ChangeCursor | undefined;
         const offset = previous?.groups ? 0 : (previous?.offset ?? 0);
+        const length = state.tables.size(source.name);
+        if (state.stage && !previous?.groups && length - offset > pageSize) {
+          const groups = state.stage.groups(name);
+          let total = state.tables.lengths.get(name) ?? 0;
+          let written = 0;
+          let position = previous;
+          for (let start = offset; start < length; start += pageSize) {
+            const rows = state.tables.slice(source.name, start, Math.min(length, start + pageSize)) as T[];
+            const result = changes(rows, options, position, total, (keys) => {
+              const wanted = [...keys];
+              const prior = offset ? state.tables.keyed.history(name, wanted) : new Map<string, KeyHistory>();
+              for (const key of wanted) {
+                const updated = groups.get(key);
+                if (updated) {
+                  prior.set(key, updated);
+                  written -= updated.count;
+                }
+              }
+              return prior;
+            });
+            for (const [key, group] of result.batch.groups) groups.set(key, group);
+            position = result.cursor;
+            written += result.batch.written;
+            total = result.batch.total;
+          }
+          state.cursors.set(name, position);
+          return { start: offset, groups, written, total };
+        }
         const { cursor, batch } = changes(
           state.tables.slice(source.name, offset) as T[],
           options,
@@ -425,11 +512,13 @@ export class Pipeline {
             expectations: expectations.map((rule) => ({ ...rule, passed: 0, failed: 0 })),
           };
           event.metrics.push(metrics);
-          const result = await node.evaluate(state);
-          if (kind === 'autoCdc') {
-            const batch = result as ChangeBatch;
+          const result = await node.evaluate(state, metrics);
+          if (result === undefined && state.tables.staged.has(name)) continue;
+          if (kind === 'autoCdc' || kind === 'aggregateByKey') {
+            const batch = result as PendingChanges;
             state.tables.writeChanges(name, batch);
-            metrics.evaluated = metrics.written = batch.written;
+            if (kind === 'autoCdc') metrics.evaluated = batch.written;
+            metrics.written = batch.written;
             metrics.total = batch.total;
             continue;
           }
@@ -451,6 +540,8 @@ export class Pipeline {
         event.finishedAt = new Date().toISOString();
         this.store.save(event);
         throw error;
+      } finally {
+        state.stage?.db.close();
       }
     } finally {
       this.running = false;

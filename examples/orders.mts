@@ -10,11 +10,9 @@ const raw = pipeline.connect('bronze', fromRows(input));
 const clean = pipeline.streamingTable('silver', raw, (rows) => rows, {
   expectations: [expect<(typeof input)[number]>('positive_amount', (row) => row.cents > 0, 'drop')],
 });
-const sales = pipeline.materializedView('gold', [clean], (rows) => {
-  const totals = new Map<string, number>();
-  for (const { region, cents } of rows) totals.set(region, (totals.get(region) ?? 0) + cents);
-  return Array.from(totals, ([region, cents]) => ({ region, cents }));
-});
+const sales = pipeline.aggregateByKey('gold', clean, ['region'], { cents: 0 }, (total, order) => ({
+  cents: total.cents + order.cents,
+}));
 
 await pipeline.run();
 input.push({ region: 'west', cents: 300 });

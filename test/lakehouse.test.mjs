@@ -376,3 +376,80 @@ for (const format of ['delta', 'iceberg']) {
     assert.equal(rows.filter((r) => r._change_type === 'delete').length, 3);
   });
 }
+
+test('REST Iceberg resumes whole commits and safely replays a merge after a lost acknowledgement', async (t) => {
+  const { SQLiteCatalog } = await import('iceberg-typescript/catalog-sql');
+  const { RestCatalog } = await import('iceberg-typescript/rest');
+  const { createIcebergRestHandler } = await import('iceberg-typescript/server');
+  const root = temporary(t);
+  const store = await SQLiteCatalog.open(':memory:', { warehouse: root });
+  t.after(() => store.close());
+  const handler = createIcebergRestHandler(store, { allowUnauthenticated: true });
+  const catalog = await RestCatalog.connect('http://catalog.invalid', {
+    allowLocalFileIO: true,
+    fetch: (url, options) => handler(new Request(url, options)),
+  });
+  const table = { namespace: ['sales'], name: 'orders' };
+  const target = { ...table, name: 'replica' };
+  await catalog.createNamespace(table.namespace);
+  const input = { catalog, table, catalogId: 'sales-warehouse' };
+  let source = await catalog.createTable(table, icebergSchema, { formatVersion: 2 });
+  source = await source.append([a, b]);
+  const destination = await catalog.createTable(target, icebergSchema, { formatVersion: 2 });
+  const unrelated = { ...b, id: 41n };
+  await destination.append([unrelated]);
+  const open = (id = input.catalogId) => {
+    const p = new Pipeline('rest_mirror', { checkpoint: join(root, 'pipeline.sqlite') });
+    const stream = p.connect(
+      'source',
+      icebergChanges({ ...input, catalogId: id }, { ...key, maxCommits: 1 }),
+    );
+    return {
+      run: () => p.run(),
+      deliver: (write) => p.deliver('mirror', stream, write),
+      rows: () => p.read(stream),
+    };
+  };
+  const write = async (rows) => mergeIceberg(await catalog.loadTable(target), rows, key.keys);
+  const read = async () => sort(await Array.fromAsync((await catalog.loadTable(target)).scan()));
+  const snapshot = async () => (await catalog.loadTable(target)).currentSnapshot()['snapshot-id'];
+  assert.equal((await open().run()).metrics[0].written, 2);
+  await assert.rejects(mergeIceberg(destination, open().rows(), key.keys), /snapshot|conflict/i);
+  assert.equal(await open().deliver(write), 2);
+  assert.deepEqual(await read(), sort([a, b, unrelated]));
+  const bootstrap = icebergChanges(input, { ...key, initial: 'snapshot' });
+  const start = await bootstrap.read();
+  source = await source.updateWhere(equal('id', a.id), { label: changed.label });
+  source = await source.deleteWhere(equal('id', b.id));
+  await source.append([c]);
+  assert.deepEqual(
+    (await bootstrap.read(start.cursor)).rows.map((row) => row._change_type),
+    ['update_postimage', 'delete', 'insert'],
+  );
+  for (const more of [true, true, false]) {
+    const result = await open().run();
+    assert.equal(result.metrics[0].written, 1);
+    assert.equal(Boolean(result.hasMore), more);
+  }
+  assert.equal(open().rows().length, 5);
+  await assert.rejects(
+    open().deliver(async (rows) => {
+      await write(rows);
+      throw new Error('lost acknowledgement');
+    }),
+    /lost acknowledgement/,
+  );
+  const before = await snapshot();
+  assert.equal(await open().deliver(write), 3);
+  assert.equal(await snapshot(), before);
+  assert.equal(await open().deliver(write), 0);
+  assert.deepEqual(await read(), sort([changed, c, unrelated]));
+  await assert.rejects(open('other-warehouse').run(), /changed|identity|refresh/i);
+  await assert.rejects(icebergChanges(input, { ...key, signal: AbortSignal.abort() }).read(), {
+    name: 'AbortError',
+  });
+  assert.throws(() => icebergChanges({ ...input, catalogId: ' ' }, key), /catalogId/);
+  await catalog.dropTable(table);
+  await catalog.createTable(table, icebergSchema, { formatVersion: 2 });
+  await assert.rejects(open().run(), /source replaced/);
+});

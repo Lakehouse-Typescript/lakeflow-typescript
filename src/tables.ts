@@ -1,5 +1,4 @@
-import type { KeyedTables } from './keyed.js';
-import type { ChangeBatch } from './cdc.js';
+import type { KeyedTables, PendingChanges } from './keyed.js';
 
 /** A table consists of a committed prefix and a pending suffix for this update. */
 interface Pending {
@@ -15,6 +14,7 @@ export function positiveSize(size: number) {
 }
 
 export class Tables {
+  readonly staged = new Map<string, { offset: number; read: (from: number, to: number) => object[] }>();
   readonly lengths: Map<string, number>;
   readonly pending = new Map<string, Pending>();
   private readonly read: (name: string, from: number, to: number) => object[];
@@ -37,6 +37,11 @@ export class Tables {
   slice(name: string, from = 0, to = this.size(name)): object[] {
     if (from >= to) return [];
     if (this.keyed.names.has(name)) return this.keyed.slice(name, from, to);
+    const staged = this.staged.get(name);
+    if (staged && to > staged.offset) {
+      const rows = staged.read(Math.max(from, staged.offset), to);
+      return from < staged.offset ? this.read(name, from, staged.offset).concat(rows) : rows;
+    }
     const write = this.pending.get(name);
     if (!write || write.offset >= to) return this.read(name, from, to);
     const tail = structuredClone(write.rows.slice(Math.max(0, from - write.offset), to - write.offset));
@@ -56,7 +61,7 @@ export class Tables {
     return offset + rows.length;
   }
 
-  writeChanges(name: string, batch: ChangeBatch) {
+  writeChanges(name: string, batch: PendingChanges) {
     this.pending.delete(name);
     this.keyed.names.add(name);
     this.keyed.pending.set(name, batch);

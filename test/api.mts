@@ -3,6 +3,7 @@ import { sql } from 'lakeflow-typescript/sql';
 import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow-typescript/delta';
 import { createTable, openTable, s } from 'delta-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
+import type { RestCatalog, RestTable } from 'iceberg-typescript/rest';
 import { defineSchema, required } from 'iceberg-typescript';
 import { icebergChanges, mergeIceberg, publishIceberg } from 'lakeflow-typescript/iceberg';
 
@@ -90,3 +91,12 @@ const archivedCents: bigint = p.read(archive)[0]!.cents;
 // @ts-expect-error A partition reader returns a collection of records.
 fromPartitions({ id: 'bad', list: () => ['file'], read: () => 1 });
 void archivedCents;
+
+async function followCatalog(catalog: RestCatalog) {
+  const table = { namespace: ['sales'], name: 'items' };
+  const source = icebergChanges({ catalogId: 'warehouse', catalog, table }, { keys: ['id'] });
+  const batch = await source.read(undefined);
+  const target = await catalog.loadTable({ ...table, name: 'mirror' });
+  const updated: RestTable = await mergeIceberg(target, batch.rows, ['id']);
+  return updated;
+}

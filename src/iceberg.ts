@@ -1,9 +1,11 @@
-import { positiveSize } from './tables.js';
+import { pageSize, positiveSize } from './tables.js';
 import { mergeRows, type TableChange } from './merge.js';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
 import { LocalTable, type Rows } from 'iceberg-typescript/table';
-import { keyOf, validateCdc } from './cdc.js';
+import type { RestCatalog, RestTable, TableIdentifier } from 'iceberg-typescript/rest';
+import { changeFeed, type ChangeRow } from './feed.js';
+import { validateCdc } from './cdc.js';
 import type { Connector } from './connect.js';
 
 export interface IcebergChange extends Record<string, unknown> {
@@ -18,30 +20,60 @@ interface IcebergCursor {
   snapshotId: bigint | null;
 }
 
+export interface IcebergCatalogSource {
+  /** Stable, non-secret identifier for the catalog and warehouse in this checkpoint. */
+  catalogId: string;
+  catalog: Pick<RestCatalog, 'openTable'>;
+  table: TableIdentifier;
+}
+
 export interface IcebergChangeOptions {
+  signal?: AbortSignal;
   keys: readonly string[];
   maxCommits?: number;
+  /** Number of raw images persisted per SQLite staging transaction. */
+  batchSize?: number;
   /** Read the complete retained history or bootstrap from the current live rows. */
   initial?: 'history' | 'snapshot';
 }
 
 const reserved = new Set(['_change_type', '_commit_version', '_commit_timestamp', '_snapshot_id']);
 
-/** Read keyed changes from the main branch of a local Iceberg v2 or v3 table. */
+function icebergSource(source: string | IcebergCatalogSource, signal?: AbortSignal) {
+  if (typeof source === 'string') {
+    const location = resolve(source);
+    return { location, open: () => LocalTable.open(location) };
+  }
+  const { catalogId, catalog, table } = source;
+  if (typeof catalogId !== 'string' || !catalogId.trim())
+    throw new Error('Provide a stable Iceberg catalogId');
+  const identifier = { namespace: [...table.namespace], name: table.name };
+  return {
+    location: ['catalog', catalogId, identifier.namespace, identifier.name],
+    // An opened reader keeps metadata, data files and the changelog on the same table version.
+    open: () => catalog.openTable(identifier, { signal }),
+  };
+}
+
+/** Read keyed changes from the main branch of a local or catalog Iceberg v2 or v3 table. */
 export function icebergChanges(
-  directory: string,
+  source: string | IcebergCatalogSource,
   options: IcebergChangeOptions,
 ): Connector<IcebergChange, IcebergCursor> {
-  const location = resolve(directory);
+  const { signal } = options;
+  const { location, open } = icebergSource(source, signal);
   const keys = [...options.keys];
   const initial = options.initial ?? 'history';
   const limit = options.maxCommits === undefined ? undefined : positiveSize(options.maxCommits);
   validateCdc(keys, 1);
   if (initial !== 'history' && initial !== 'snapshot') throw new Error('Invalid Iceberg bootstrap mode');
-  return {
-    id: JSON.stringify(['icebergChanges', location, keys, initial]),
-    async read(cursor) {
-      const table = await LocalTable.open(location);
+  const batchSize = positiveSize(options.batchSize ?? pageSize);
+  return changeFeed<IcebergChange, IcebergCursor>(
+    JSON.stringify(['icebergChanges', location, keys, initial]),
+    async (cursor, pending) => {
+      signal?.throwIfAborted();
+      const table = await open();
+      signal?.throwIfAborted();
       const tableId = table.uuid();
       if (!tableId || table.metadata['format-version'] < 2)
         throw new Error('Iceberg CDC requires a table UUID and snapshot sequence numbers');
@@ -53,66 +85,78 @@ export function icebergChanges(
       for (const key of keys) if (!names.includes(key)) throw new Error(`Unknown Iceberg key: ${key}`);
       const head = table.currentSnapshot();
       const snapshotId = head?.['snapshot-id'] ?? null;
-      const rows: IcebergChange[] = [];
-      const batch = { rows, cursor: { tableId, snapshotId } };
-      if (cursor?.snapshotId === snapshotId) return batch;
-      if (!head) {
-        if (cursor?.snapshotId != null) throw new Error('Iceberg source rewound. Use a full refresh.');
-        return batch;
-      }
-
+      if (!head && cursor?.snapshotId != null) throw new Error('Iceberg source rewound. Use a full refresh.');
+      const bootstrap = !cursor && initial === 'snapshot';
       const snapshots = new Map(table.metadata.snapshots?.map((s) => [s['snapshot-id'], s]));
-      let previous: bigint | undefined;
-      const seen = new Set<string>();
-      function emit(row: Record<string, unknown>, type: IcebergChange['_change_type'], id: bigint) {
+      let end = snapshotId;
+      if (head && (pending || cursor?.snapshotId != null || (limit !== undefined && !bootstrap))) {
+        const lineage: bigint[] = [];
+        let id: bigint | undefined = head['snapshot-id'];
+        const seen = new Set<bigint>();
+        while (id !== undefined && id !== cursor?.snapshotId && snapshots.has(id)) {
+          if (seen.has(id)) throw new Error('Invalid Iceberg snapshot lineage');
+          seen.add(id);
+          lineage.push(id);
+          id = snapshots.get(id)!['parent-snapshot-id'];
+        }
+        if (cursor?.snapshotId != null && (id !== cursor.snapshotId || !snapshots.has(id)))
+          throw new Error('The Iceberg checkpoint snapshot must be a retained ancestor. Use a full refresh.');
+        if (!bootstrap && limit !== undefined && lineage.length > limit)
+          end = lineage[lineage.length - limit]!;
+        if (pending?.tableId === tableId && pending.snapshotId != null && seen.has(pending.snapshotId)) {
+          const commits = lineage.length - lineage.indexOf(pending.snapshotId);
+          if (bootstrap || limit === undefined || commits <= limit) end = pending.snapshotId;
+        }
+      }
+      function image(row: Record<string, unknown>, type: 'insert' | 'delete', id: bigint): ChangeRow {
         const snapshot = snapshots.get(id);
         const version = snapshot?.['sequence-number'];
         if (version === undefined || !snapshot) throw new Error(`Missing sequence number for snapshot ${id}`);
-        if (id !== previous) seen.clear();
-        previous = id;
-        const key = keyOf(row, keys);
-        if (seen.has(key)) throw new Error(`Duplicate Iceberg key in snapshot ${id}`);
-        seen.add(key);
-        rows.push({
+        return {
           ...row,
           _change_type: type,
           _commit_version: version,
           _commit_timestamp: new Date(Number(snapshot['timestamp-ms'])),
           _snapshot_id: id,
-        });
+        };
       }
-
-      if (!cursor && initial === 'snapshot') {
-        for await (const row of table.scan()) emit(row, 'insert', head['snapshot-id']);
-      } else {
-        let end = head['snapshot-id'];
-        if (limit !== undefined) {
-          // Walk the main lineage so branch commits and gaps in sequence numbers consume no slots.
-          const lineage: bigint[] = [];
-          let id: bigint | undefined = end;
-          while (id !== undefined && id !== cursor?.snapshotId && snapshots.has(id)) {
-            lineage.push(id);
-            id = snapshots.get(id)!['parent-snapshot-id'];
+      async function* rows() {
+        if (end === null || cursor?.snapshotId === end) return;
+        if (bootstrap) {
+          for await (const row of table.scan({
+            snapshotId: end,
+            signal,
+            fileConcurrency: 1,
+            rowGroupConcurrency: 1,
+          }))
+            yield image(row, 'insert', end);
+        } else {
+          // File images stream directly. Pairing by business key belongs in the
+          // checkpoint so a rewrite can be larger than the JavaScript heap.
+          for await (const change of table.scanChanges({
+            signal,
+            mode: 'file',
+            fileConcurrency: 1,
+            rowGroupConcurrency: 1,
+            ...(cursor?.snapshotId != null && { fromSnapshotExclusive: cursor.snapshotId }),
+            toSnapshot: end,
+          })) {
+            yield image(change.row, change.type === 'DELETE' ? 'delete' : 'insert', change.snapshotId);
           }
-          if (lineage.length > limit) end = lineage[lineage.length - limit]!;
         }
-        batch.cursor.snapshotId = end;
-        // Snapshot IDs identify the ancestry range. Sequence numbers order events for AUTO CDC.
-        for await (const change of table.scanChanges({
-          identifierColumns: keys,
-          computeUpdates: true,
-          ...(cursor?.snapshotId != null && { fromSnapshotExclusive: cursor.snapshotId }),
-          toSnapshot: end,
-        })) {
-          if (change.type === 'UPDATE_BEFORE') continue;
-          const type =
-            change.type === 'DELETE' ? 'delete' : change.type === 'INSERT' ? 'insert' : 'update_postimage';
-          emit(change.row, type, change.snapshotId);
-        }
+        signal?.throwIfAborted();
       }
-      return { ...batch, hasMore: batch.cursor.snapshotId !== snapshotId };
+      return {
+        rows: rows(),
+        keys,
+        format: 'Iceberg',
+        batchSize,
+        signal,
+        cursor: { tableId, snapshotId: end },
+        hasMore: end !== snapshotId,
+      };
     },
-  };
+  );
 }
 
 /** Replace every partition in one snapshot, including partitions absent from the new result. */
@@ -125,8 +169,18 @@ export function publishIceberg(target: LocalTable, rows: Rows) {
 }
 
 /** Apply a keyed change batch in one Iceberg merge, preserving unrelated rows. */
-export async function mergeIceberg(
+export function mergeIceberg(
   target: LocalTable,
+  changes: readonly TableChange[],
+  keys: readonly string[],
+): Promise<LocalTable>;
+export function mergeIceberg(
+  target: RestTable,
+  changes: readonly TableChange[],
+  keys: readonly string[],
+): Promise<RestTable>;
+export async function mergeIceberg(
+  target: LocalTable | RestTable,
   changes: readonly TableChange[],
   keys: readonly string[],
 ) {

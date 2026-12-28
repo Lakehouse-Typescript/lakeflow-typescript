@@ -62,18 +62,67 @@ for (const batch of pipeline.scan(clean, { offset: 100, limit: 5000, batchSize: 
 | --- | --- |
 | `fromPartitions({ id, list, read, maxPartitions })` | Open up to `maxPartitions` new partitions per update. The default is one. |
 | `jsonFiles(dir, { batchSize, decode })` | Up to this many records per update across complete files. A partial file resumes at its byte offset, with size and modification time checked on restart. |
-| `deltaChanges(dir, { keys, maxCommits })` | Up to this many complete Delta versions per update. |
-| `icebergChanges(dir, { keys, maxCommits })` | Up to this many main-branch snapshots per update. Snapshot bootstrap reads the whole starting snapshot. |
+| `deltaChanges(dir, { keys, maxCommits, batchSize })` | Up to this many complete Delta versions per update. |
+| `icebergChanges(dir, { keys, maxCommits, batchSize })` | Up to this many main-branch snapshots per update. SQLite stages the starting snapshot in pages. |
 | `streamingTable` and `appendFlow` with `{ batchSize }` | Maximum input rows per flow per update. A one-time backfill records its end on its first update, then drains that prefix across runs. |
 | `aggregate(name, stream, initial, reduce)` | Fold each new row into one accumulator record. A new aggregate backfills existing rows in pages. A full refresh starts with the initial value. |
+| `aggregateByKey(name, stream, keys, initial, reduce)` | Reduce new rows into one record per distinct key. The output combines the key columns with your accumulator fields in first-seen group order. |
 | `scan(table, { offset, limit, batchSize })` | Yield detached arrays from a zero-based offset. The default batch size is 1,024. A concurrent commit invalidates a scan so callers can restart on a consistent version. |
 | `deliver(name, stream, write, { batchSize })` | Write and acknowledge each batch separately. The next attempt resumes at the first unacknowledged row. The default passes all pending rows together. |
 
 Before writing, `deliver()` checks the selected stream and its inputs against the saved pipeline revision, source identities, expectations and committed flows. A dedicated delivery worker can declare just that part of the graph. Keep the same revision and upstream definitions across workers. You can tune the batch size between attempts.
 
-Pick sizes based on row width, flow fan-out, and sink capacity. Commit limits preserve every change within a single source commit. Output expansion is controlled by your transform. With bounded inputs, ordinary streaming transforms and compact accumulators work on a batch at a time. The largest record, a complete source commit, and the cursor metadata still need to fit in memory. File cursors retain one name per consumed file. `fromRows` keeps the input prefix for validation. AUTO CDC keeps the current batch and the history of its changed keys in working memory. Full views, snapshot imports, `read()`, and the in-memory backend can use memory proportional to retained data. Choose `scan()` for large results.
+Pick sizes based on row width, flow fan-out, and sink capacity. Commit limits preserve every change within a single source commit. Output expansion is controlled by your transform. With bounded inputs, ordinary streaming transforms and compact accumulators work on a batch at a time. Budget memory for a page, the largest record, the source reader’s working set and cursor metadata. File cursors retain one name per consumed file. `fromRows` keeps the input prefix for validation. AUTO CDC with a SQLite change feed works on a page of changes and the matching key histories at a time. Full views, `autoCdcFromSnapshot`, direct connector `read()` calls and the in-memory backend can use memory proportional to retained data. Choose `scan()` for large results.
 
 When rebuilding with a bounded source, pass `fullRefresh: true` on the first call and use regular updates to finish the backlog. Each batch becomes visible on commit. Use a separate checkpoint during a rebuild if readers need the previous complete result throughout.
+
+### Stage large commits and snapshot bootstraps
+
+Use a file-backed checkpoint to stage Iceberg and Delta change feeds. Set
+`batchSize` to choose how many raw images to persist per transaction (default
+1,024). Use `maxCommits` independently to choose how many source versions
+become visible in a single update. The same staging path supports shared
+Delta change feeds and local or REST Iceberg tables.
+
+```ts
+import { Pipeline } from 'lakeflow-typescript';
+import { deltaChanges } from 'lakeflow-typescript/delta';
+
+const pipeline = new Pipeline('mirror', { checkpoint: '.lakeflow/mirror.sqlite' });
+const input = pipeline.connect('feed', deltaChanges('warehouse/orders', {
+  keys: ['id'], initial: 'snapshot', maxCommits: 1, batchSize: 512,
+}));
+const orders = pipeline.autoCdc('orders', input, {
+  keys: ['id'], sequenceBy: row => row._commit_version,
+  applyAsDeletes: row => row._change_type === 'delete',
+  except: ['_change_type', '_commit_version', '_commit_timestamp'],
+});
+await pipeline.run();
+for (const page of pipeline.scan(orders, { batchSize: 512 })) console.log(page.length);
+```
+
+For Iceberg, use `icebergChanges` with the same options. Snapshot mode
+loads current rows from one table version. The next update follows the
+change feed after that version. For local Delta, retain the commit timestamp
+and enable Change Data Feed for subsequent versions. For historical Delta
+loads, select a starting version with `start` instead of `initial: 'snapshot'`.
+
+SQLite stores each completed input page privately. A restart reopens the
+same range, verifies the saved prefix as the reader streams past it, and
+continues staging at the first missing image. A fully staged range can retry
+downstream work directly from disk. When new commits arrive during a retry,
+the connector finishes its retained range first and reports `hasMore` for
+the next update. A new source identity or pipeline revision starts a fresh
+stage. Keep source versions available until
+the update commits. Reserve disk for staged images, new pages and keyed
+histories alongside the previous committed data.
+
+Pairing by key and commit reconciles updates and unchanged rows across
+pages. The final transaction publishes data, histories and cursors together.
+Readers see the previous complete update throughout a retry. For a streamed
+transform or external delivery, set its own `batchSize` to bound the rows
+passed to your callback. Individual key histories and one source read batch
+still need to fit in memory.
 
 ### Read individual rows
 
@@ -92,7 +141,31 @@ For incremental delivery with an acknowledged position, use `pipeline.deliver()`
 
 ### Checkpoint layout
 
-SQLite stores rows in pages of up to 1,024 records per dataset. A short transaction writes new pages and progress together. Updates that replace a view also replace its pages. The first successful update with a legacy single-blob checkpoint upgrades it in place, preserving stream offsets, delivery progress, and event history. Budget memory for that one-time read and keep a backup when switching versions. Use the new build for all writers after migration. A full refresh can rebuild directly from available inputs.
+SQLite stores rows in pages of up to 1,024 records per dataset. A final transaction publishes new pages and progress together. Updates that replace a view also replace its pages. The first successful update with a legacy single-blob checkpoint upgrades it in place, preserving stream offsets, delivery progress, and event history. Budget memory for that one-time read and keep a backup when switching versions. Use the new build for all writers after migration. A full refresh can rebuild directly from available inputs.
+
+### Incremental grouped totals
+
+Use the [orders example](../examples/orders.mts) to keep one total per region.
+Each input row updates its own group. With SQLite, the pipeline saves the changed groups
+and input position together. Restart with the same pipeline name and checkpoint to resume.
+
+```ts
+const totals = pipeline.aggregateByKey(
+  'sales_by_region',
+  clean,
+  ['region'],
+  { cents: 0 },
+  (total, order) => ({ cents: total.cents + order.cents }),
+  { batchSize: 1024 },
+);
+```
+
+Choose one or more distinct scalar keys and a separate set of accumulator fields.
+Each group starts with its own copy of the initial record. Use a synchronous reducer
+and return a plain record. `batchSize` controls the number of rows read per page.
+The update metrics report new input rows in `evaluated`, changed groups in `written`
+and all groups in `total`. Increment the pipeline revision and run a full refresh
+when changing the reducer or initial values.
 
 ## Flows and backfills
 
@@ -206,7 +279,7 @@ const client = new SharingClient(await readFile('retailer.share', 'utf8'));
 const table = { share: 'store', schema: 'sales', name: 'orders' };
 const job = new Pipeline('orders', { checkpoint: '.lakeflow/shared.sqlite' });
 const feed = job.connect('changes', sharedDeltaChanges(client, table, {
-  keys: ['id'], start: 0n, maxCommits: 10,
+  keys: ['id'], start: 0n, maxCommits: 10, maxFiles: 100,
 }));
 const current = job.autoCdc('current', feed, {
   keys: ['id'],
@@ -225,7 +298,11 @@ for (const order of job.rows(current)) console.log(order);
 `start` is inclusive and defaults to `0n`. Choose a retained version with Change Data Feed
 enabled. Shared version bounds fit safe JavaScript integers. The cursor and each row retain
 the version as a `bigint`. Set `maxCommits` to limit each update to whole versions, including
-empty commits. Pass `signal` alongside `keys` to cancel requests.
+empty commits. Set `maxFiles` to ask OpenSharing for smaller pages within a large commit.
+Each page carries up to that many file actions. The provider chooses the page size by
+default. Use `batchSize` to control how many rows Lakeflow stages in SQLite at a time.
+You can change these limits while keeping the same checkpoint. Pass `signal` alongside
+`keys` to cancel requests.
 
 Choose unique business columns as keys for local and shared Delta changes. Lakeflow reserves
 `_change_type`, `_commit_version` and `_commit_timestamp` for feed metadata. Each committed
@@ -272,10 +349,48 @@ Use matching key lists on the connector and merge. Each change carries a complet
 
 For AUTO CDC, sequence by `row._commit_version`, apply deletes with `row._change_type === 'delete'`, and exclude the feed metadata through `except`. This keeps every intermediate version available for SCD Type 2 history.
 
+### Follow an Iceberg REST catalog
+
+Use a connected `RestCatalog` with client-side scan planning and file access.
+Choose a stable, public `catalogId` for this warehouse. The checkpoint records
+that label, the namespace and table name, and the source table UUID and snapshot.
+Credentials stay on the client.
+
+```ts
+import { Pipeline } from 'lakeflow-typescript';
+import { icebergChanges, mergeIceberg } from 'lakeflow-typescript/iceberg';
+import { RestCatalog } from 'iceberg-typescript/rest';
+
+const catalog = await RestCatalog.connect(process.env.ICEBERG_URL!, {
+  token: process.env.ICEBERG_TOKEN!,
+});
+const table = { namespace: ['sales'], name: 'orders' };
+const mirror = { ...table, name: 'orders_copy' };
+const keys = ['id'];
+const pipeline = new Pipeline('copy', { checkpoint: '.lakeflow/copy.sqlite' });
+const feed = pipeline.connect('orders', icebergChanges(
+  { catalogId: 'sales_warehouse', catalog, table },
+  { keys, initial: 'snapshot', maxCommits: 5 },
+));
+for (;;) {
+  const progress = await pipeline.run();
+  await pipeline.deliver('replica', feed, async rows =>
+    mergeIceberg(await catalog.loadTable(mirror), rows, keys),
+  );
+  if (!progress.hasMore) break;
+}
+```
+
+Create an empty destination with matching columns first. Each read opens one
+table version and keeps that view for the entire batch. Each delivery loads a
+fresh destination handle and guards its schema and snapshot during the merge.
+Use the same checkpoint and delivery name to recover after a restart. An optional
+`signal` on `icebergChanges` supports cancellation during catalog reads and scans.
+
 ### Source boundaries
 
 - **Delta** — Enable change data feed for the requested range. `deltaChanges(path, { keys, start: 0n })` starts at the given [inclusive Delta version](https://docs.delta.io/delta-change-data-feed/). Keyed mode reconciles deletes and inserts in one commit, including overwrite carryovers and primary key changes. Each key can have one before-image and one after-image per commit. The original `deltaChanges(path, 0n)` form returns the feed with update preimages filtered out.
-- **Iceberg** — The local v2 and v3 adapter follows the main branch. It resumes after the stored snapshot, checks table identity, and uses the [snapshot sequence number](https://iceberg.apache.org/spec/) for ordering. Default history mode reads the retained changelog. For an initial load after older snapshots expire, use `icebergChanges(path, { keys, initial: 'snapshot' })` to start from live rows and follow subsequent changes. Retain the previous checkpoint snapshot for incremental reads.
+- **Iceberg** — The local and catalog v2 and v3 adapter follows the main branch. It resumes after the stored snapshot, checks table identity, and uses the [snapshot sequence number](https://iceberg.apache.org/spec/) for ordering. Default history mode reads the retained changelog. For an initial load after older snapshots expire, use `icebergChanges(path, { keys, initial: 'snapshot' })` to start from live rows and follow subsequent changes. Retain the previous checkpoint snapshot for incremental reads.
 - **Recovery** — Keep a single writer per destination. The source commits before delivery. Each stream and delivery name has an independent position. `deliver` advances it after the callback succeeds and returns the number of delivered events. A process exit after a target commit can replay that batch. The merge helpers are designed for this at-least-once behavior. Keep the same delivery name for retries and open the latest target handle inside each callback. A full refresh resets delivery positions. After a source replacement or history reset, reconcile the full destination with a complete publication.
 
 ### Complete table publication

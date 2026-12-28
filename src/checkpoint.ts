@@ -1,9 +1,10 @@
+import { Staging } from './staging.js';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { deserialize, serialize } from 'node:v8';
-import type { KeyGroup, KeyHistory } from './cdc.js';
+import type { KeyGroup } from './cdc.js';
 import { KeyedTables, type VisitGroup } from './keyed.js';
 import type { Metrics } from './quality.js';
 import { pageSize, Tables } from './tables.js';
@@ -25,6 +26,8 @@ interface Legacy extends Metadata {
 
 export interface State extends Metadata {
   tables: Tables;
+  stage?: Staging;
+  fullRefresh?: boolean;
   hasMore?: boolean;
 }
 
@@ -132,7 +135,7 @@ export class Checkpoint {
     const { version, definitions, cursors, offsets } = stored;
     const keyed = new KeyedTables(
       ('keyed' in stored && stored.keyed) || new Set(),
-      (name, keys) => this.keyHistory(version, name, keys),
+      (name, keys, part) => this.keyGroups(version, name, keys, part),
       (name, ordinal, visit) => this.scanGroups(version, name, ordinal, visit),
     );
     const tables = new Tables(
@@ -143,11 +146,15 @@ export class Checkpoint {
     if ('rows' in stored) {
       for (const [name, rows] of stored.rows) tables.write(name, rows);
     }
-    return { version, definitions, cursors, offsets, tables };
+    return { version, definitions, cursors, offsets, tables, fullRefresh };
   }
 
-  private keyHistory(version: number, name: string, keys: Iterable<string>) {
-    const result = new Map<string, KeyHistory>();
+  staging(state: State) {
+    if (this.path) return (state.stage ??= new Staging(this.path, this.name, state.version));
+  }
+
+  private keyGroups(version: number, name: string, keys: Iterable<string>, part: 'events' | 'output') {
+    const result = new Map<string, KeyGroup>();
     if (!this.path) {
       checkVersion(this.state.version, version);
       const stored = this.groups.get(name);
@@ -157,7 +164,8 @@ export class Checkpoint {
           result.set(key, {
             ordinal: group.ordinal,
             count: group.count,
-            events: structuredClone(group.events),
+            events: part === 'events' ? structuredClone(group.events) : [],
+            rows: part === 'output' ? structuredClone(group.rows) : [],
           });
       }
       return result;
@@ -166,7 +174,7 @@ export class Checkpoint {
       transaction(db, false, () => {
         checkVersion(this.version(db), version);
         const find = db.prepare(
-          'SELECT ordinal,events,row_count FROM cdc_groups WHERE pipeline=? AND dataset=? AND group_key=?',
+          `SELECT ordinal,${part} AS data,row_count FROM cdc_groups WHERE pipeline=? AND dataset=? AND group_key=?`,
         );
         for (const key of keys) {
           const group = find.get(this.name, name, key);
@@ -174,7 +182,8 @@ export class Checkpoint {
             result.set(key, {
               ordinal: Number(group.ordinal),
               count: Number(group.row_count),
-              events: deserialize(group.events as Uint8Array),
+              events: part === 'events' ? deserialize(group.data as Uint8Array) : [],
+              rows: part === 'output' ? deserialize(group.data as Uint8Array) : [],
             });
         }
         return result;
@@ -356,11 +365,12 @@ export class Checkpoint {
       return;
     }
     const data = stored && serialize(stored);
-    this.withDb((db) =>
+    const commit = (db: DatabaseSync) =>
       transaction(db, true, () => {
         if (next && data) {
           checkVersion(this.version(db), next.version - 1);
           this.writePages(db, next.tables, event.fullRefresh);
+          next.stage?.publish();
           db.prepare('INSERT OR REPLACE INTO pipelines(name,version,state) VALUES (?,?,?)').run(
             this.name,
             next.version,
@@ -368,7 +378,8 @@ export class Checkpoint {
           );
         }
         db.prepare('INSERT INTO updates(name,event) VALUES (?,?)').run(this.name, JSON.stringify(event));
-      }),
-    );
+      });
+    if (next?.stage) commit(next.stage.db);
+    else this.withDb(commit);
   }
 }

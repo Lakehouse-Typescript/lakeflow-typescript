@@ -76,6 +76,28 @@ test('shared Delta resumes on whole commits including empty versions and reconci
   assert.equal((await open(4).run({ fullRefresh: true })).metrics[0].written, 3);
 });
 
+test('shared Delta page sizes can change between reads of the same source', async () => {
+  const client = recipient([
+    [change(0n)],
+    [change(1n, 'update_preimage'), change(1n, 'update_postimage', 'paid')],
+  ]);
+  const open = (maxFiles) => sharedDeltaChanges(client, table, { keys, maxCommits: 1, maxFiles });
+  for (const size of [0, -1, 0.5, NaN, 2 ** 31]) assert.throws(() => open(size), /maxFiles/);
+  const first = open(1);
+  const second = open(4);
+  assert.equal(first.id, second.id);
+  assert.equal(first.id, open().id);
+  const { cursor } = await first.read();
+  assert.equal(cursor.version, 0n);
+  const batch = await second.read(cursor);
+  assert.equal(batch.cursor.version, 1n);
+  assert.deepEqual(batch.rows, [change(1n, 'update_postimage', 'paid')]);
+  assert.deepEqual(client.reads, [
+    { startingVersion: 0, endingVersion: 0, maxFiles: 1 },
+    { startingVersion: 1, endingVersion: 1, maxFiles: 4 },
+  ]);
+});
+
 test('a partial response or replaced registration leaves the committed cursor intact', async () => {
   const commits = [[change(0n)]];
   const client = recipient(commits);

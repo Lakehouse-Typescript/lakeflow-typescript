@@ -20,6 +20,23 @@ export function deltaChanges(
         id: table.metadata.id,
         version: table.version,
         changes: (first, last) => table.changes(first, last),
+        async *snapshot(version) {
+          const pinned = version === table.version ? table : await table.atVersion(version);
+          const latest = (await pinned.history({ limit: 1 }))[0];
+          const millis = Number(latest?.inCommitTimestamp ?? latest?.timestamp);
+          if (latest?.version !== version || !Number.isFinite(new Date(millis).getTime()))
+            throw new Error('Delta snapshot requires a retained timestamp for its pinned version');
+          for (const field of pinned.schema.fields)
+            if (['_change_type', '_commit_version', '_commit_timestamp'].includes(field.name))
+              throw new Error('Reserved Delta change column: ' + field.name);
+          for await (const row of pinned.scan())
+            yield {
+              ...row,
+              _change_type: 'insert' as const,
+              _commit_version: version,
+              _commit_timestamp: new Date(millis),
+            };
+        },
       };
     },
     options,

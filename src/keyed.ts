@@ -1,17 +1,36 @@
 import type { ChangeBatch, KeyGroup, KeyHistory } from './cdc.js';
 
+export type PendingChanges = Omit<ChangeBatch, 'groups'> & {
+  groups: Iterable<[string, KeyGroup]> & {
+    get(key: string): KeyGroup | undefined;
+    values(): Iterable<KeyGroup>;
+  };
+};
+
 export type VisitGroup = (key: string, ordinal: number, count: number, rows: () => object[]) => boolean;
 
 /** A change table keeps first-seen key order, even across deletion and reinsertion. */
 export class KeyedTables {
-  readonly pending = new Map<string, ChangeBatch>();
+  readonly pending = new Map<string, PendingChanges>();
   private readonly positions = new Map<string, { ordinal: number; start: number }>();
 
   constructor(
     readonly names: Set<string>,
-    readonly history: (name: string, keys: Iterable<string>) => Map<string, KeyHistory>,
+    private readonly lookup: (
+      name: string,
+      keys: Iterable<string>,
+      part: 'events' | 'output',
+    ) => Map<string, KeyGroup>,
     private readonly scan: (name: string, ordinal: number, visit: VisitGroup) => void,
   ) {}
+
+  history(name: string, keys: Iterable<string>): Map<string, KeyHistory> {
+    return this.lookup(name, keys, 'events');
+  }
+
+  outputs(name: string, keys: Iterable<string>) {
+    return this.lookup(name, keys, 'output');
+  }
 
   slice(name: string, from: number, to: number) {
     const pending = this.pending.get(name);

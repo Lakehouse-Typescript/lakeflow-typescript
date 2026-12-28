@@ -13,7 +13,7 @@ npm ci
 npm run example
 ```
 
-The first update keeps orders with a positive amount. The second reads one new order worth 300 cents. The materialized view adds it to the western region’s total.
+The first update keeps orders with a positive amount. The second reads one new order worth 300 cents. The [grouped aggregate](docs/pipelines.md#incremental-grouped-totals) updates just the western region’s total.
 
 | Region | First update | Second update |
 | --- | ---: | ---: |
@@ -22,4 +22,4 @@ The first update keeps orders with a positive amount. The second reads one new o
 
 ## Guides
 
-[Declare a pipeline](GUIDE.md#declare-a-pipeline) · [Checkpoint partitions](GUIDE.md#checkpoint-immutable-partitions) · [Move changes between Iceberg and Delta Lake](GUIDE.md#move-changes-between-iceberg-and-delta-lake) · [Development](GUIDE.md#development)
+[Stage large Iceberg and Delta commits](docs/pipelines.md#stage-large-commits-and-snapshot-bootstraps) · [Declare a pipeline](GUIDE.md#declare-a-pipeline) · [Checkpoint partitions](GUIDE.md#checkpoint-immutable-partitions) · [Move changes between Iceberg and Delta Lake](GUIDE.md#move-changes-between-iceberg-and-delta-lake) · [Follow an Iceberg REST catalog](docs/pipelines.md#follow-an-iceberg-rest-catalog) · [Development](GUIDE.md#development)

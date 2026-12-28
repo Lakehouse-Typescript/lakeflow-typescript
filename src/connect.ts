@@ -1,3 +1,4 @@
+import type { Feed } from './feed.js';
 import { open, readdir } from 'node:fs/promises';
 import { positiveSize } from './tables.js';
 import { checkName } from './graph.js';
@@ -18,6 +19,8 @@ export interface Batch<T extends object, Cursor> {
 export interface Connector<T extends object, Cursor> {
   id: string;
   read(cursor: Cursor | undefined): Awaitable<Batch<T, Cursor>>;
+  /** The pipeline can stage raw commit images on disk when using a SQLite checkpoint. */
+  openChanges?(cursor: Cursor | undefined, pendingEnd?: Cursor): Promise<Feed<Cursor>>;
 }
 
 export function fromRows<T extends object>(
