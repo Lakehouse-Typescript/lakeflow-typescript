@@ -57,7 +57,7 @@ function versioned(row: object, start: Sequence, end: Sequence | null) {
 }
 
 interface ChangeEvent {
-  index: number;
+  row: object;
   at: Sequence;
   deleted: boolean;
 }
@@ -65,70 +65,97 @@ interface ChangeEvent {
 export interface ChangeCursor {
   offset: number;
   first?: Sequence;
-  groups: Map<string, { events: ChangeEvent[]; count: number }>;
+  // Older checkpoints held every source index in the pipeline metadata.
+  groups?: Map<string, { events: { index: number; at: Sequence; deleted: boolean }[]; count: number }>;
 }
 
-// Each group owns a contiguous slice of the previous output. Keep indexes into
-// the append-only source so late events only replay the affected keys.
+export interface KeyHistory {
+  ordinal: number;
+  events: ChangeEvent[];
+  count: number;
+}
+export interface KeyGroup extends KeyHistory {
+  rows: object[];
+}
+export interface ChangeBatch {
+  groups: Map<string, KeyGroup>;
+  start: number;
+  total: number;
+  written: number;
+}
+
 export function changes<T extends object, S extends Sequence, E extends Field<T>>(
   rows: readonly T[],
   options: ChangeOptions<T, S, E>,
-  previous: object[],
-  cursor: ChangeCursor = { offset: 0, groups: new Map() },
+  previous: ChangeCursor | undefined,
+  total: number,
+  read: (keys: Iterable<string>) => Map<string, KeyHistory>,
 ) {
-  const dirty = new Set<string>();
-  for (let index = cursor.offset; index < rows.length; index++) {
-    const row = structuredClone(rows[index]!);
-    const key = keyOf(row, options.keys);
-    const at = options.sequenceBy(row);
+  const start = previous?.groups ? 0 : (previous?.offset ?? 0);
+  const cursor: ChangeCursor = { offset: start + rows.length };
+  if (previous?.first !== undefined) cursor.first = previous.first;
+  const batch: ChangeBatch = { groups: new Map(), start, total: start ? total : 0, written: 0 };
+  if (previous?.groups) {
+    // Upgrade from the original index cursor without evaluating callbacks twice.
+    for (const [key, group] of previous.groups) {
+      const events = group.events.map(({ index, at, deleted }) => ({ row: rows[index]!, at, deleted }));
+      const ordinal = group.events.reduce((min, event) => Math.min(min, event.index), Infinity);
+      batch.groups.set(key, { ordinal, events, count: 0, rows: [] });
+    }
+  }
+  for (let index = previous?.groups ? previous.offset : 0; index < rows.length; index++) {
+    const row = rows[index]!;
+    const input = structuredClone(row);
+    const key = keyOf(input, options.keys);
+    const at = options.sequenceBy(input);
     cursor.first ??= at;
     compare(cursor.first, at);
-    const deleted = options.applyAsDeletes ? options.applyAsDeletes(row) : false;
+    const deleted = options.applyAsDeletes ? options.applyAsDeletes(input) : false;
     if (typeof deleted !== 'boolean') throw new Error('Expected a boolean CDC delete predicate');
-    const group = cursor.groups.get(key) ?? { events: [], count: 0 };
-    group.events.push({ index, at, deleted });
-    cursor.groups.set(key, group);
-    dirty.add(key);
+    const group = batch.groups.get(key) ?? { ordinal: start + index, events: [], count: 0, rows: [] };
+    group.events.push({ row, at, deleted });
+    batch.groups.set(key, group);
   }
-  cursor.offset = rows.length;
-  if (!dirty.size) return { output: previous, cursor };
 
-  const output: object[] = [];
+  const history = start && batch.groups.size ? read(batch.groups.keys()) : undefined;
   const excluded = new Set<string>(options.except);
-  let start = 0;
-  for (const [key, group] of cursor.groups) {
-    const end = start + group.count;
-    if (dirty.has(key)) {
-      const baseline = output.length;
-      group.events.sort((a, b) => compare(a.at, b.at));
-      let current: Record<string, unknown> | undefined;
-      let prior: ChangeEvent | undefined;
-      for (const event of group.events) {
-        const row = rows[event.index]!;
-        if (prior && prior.at === event.at) {
-          if (isDeepStrictEqual(rows[prior.index], row)) continue;
-          throw new Error(`Conflicting CDC events at sequence ${event.at}`);
-        }
-        if (options.storedAs === 2 && current && prior) output.push(versioned(current, prior.at, event.at));
-        prior = event;
-        if (event.deleted) {
-          current = undefined;
-          continue;
-        }
-        const values = Object.entries(row).filter(
-          ([key, value]) => !excluded.has(key) && !(options.ignoreNullUpdates && current && value == null),
-        );
-        current = { ...current, ...Object.fromEntries(values) };
-      }
-      if (current && prior)
-        output.push(options.storedAs === 2 ? versioned(current, prior.at, null) : current);
-      group.count = output.length - baseline;
-    } else {
-      for (let i = start; i < end; i++) output.push(previous[i]!);
+  for (const [key, group] of batch.groups) {
+    const old = history?.get(key);
+    if (old) {
+      group.ordinal = old.ordinal;
+      group.events = old.events.concat(group.events);
+      batch.total -= old.count;
     }
-    start = end;
+    group.events.sort((a, b) => compare(a.at, b.at));
+    let current: Record<string, unknown> | undefined;
+    let prior: ChangeEvent | undefined;
+    let unique = 0;
+    for (const event of group.events) {
+      const row = event.row;
+      if (prior && prior.at === event.at) {
+        if (isDeepStrictEqual(prior.row, row)) continue;
+        throw new Error(`Conflicting CDC events at sequence ${event.at}`);
+      }
+      group.events[unique++] = event;
+      if (options.storedAs === 2 && current && prior) group.rows.push(versioned(current, prior.at, event.at));
+      prior = event;
+      if (event.deleted) {
+        current = undefined;
+        continue;
+      }
+      const values = Object.entries(row).filter(
+        ([key, value]) => !excluded.has(key) && !(options.ignoreNullUpdates && current && value == null),
+      );
+      current = { ...current, ...Object.fromEntries(values) };
+    }
+    group.events.length = unique;
+    if (current && prior)
+      group.rows.push(options.storedAs === 2 ? versioned(current, prior.at, null) : current);
+    group.count = group.rows.length;
+    batch.total += group.count;
+    batch.written += group.count;
   }
-  return { output, cursor };
+  return { batch, cursor };
 }
 
 export interface Snapshot {

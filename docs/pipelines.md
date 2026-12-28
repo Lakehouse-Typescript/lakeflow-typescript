@@ -24,7 +24,7 @@ A first read and a full refresh pass `undefined`. Design reads to be repeatable 
 
 ### Immutable partitions
 
-Use [`fromPartitions`](../README.md#checkpoint-immutable-partitions) for complete objects such as Parquet files. Give the source an `id` that identifies the location and decoding rules. When either changes, choose a new identity and run a full refresh to rebuild the tables.
+Use [`fromPartitions`](../GUIDE.md#checkpoint-immutable-partitions) for complete objects such as Parquet files. Give the source an `id` that identifies the location and decoding rules. When either changes, choose a new identity and run a full refresh to rebuild the tables.
 
 - `list()` returns a finite array or async iterable of keys in processing order. The connector lists again on each update. A key can arrive at any position, including before earlier keys.
 - `read(key)` returns all rows in one partition. Return fresh records from each read and use a fresh key for each version of an object. A successful update records each key once, including keys for empty partitions. Repeated listings skip those reads.
@@ -71,7 +71,7 @@ for (const batch of pipeline.scan(clean, { offset: 100, limit: 5000, batchSize: 
 
 Before writing, `deliver()` checks the selected stream and its inputs against the saved pipeline revision, source identities, expectations and committed flows. A dedicated delivery worker can declare just that part of the graph. Keep the same revision and upstream definitions across workers. You can tune the batch size between attempts.
 
-Pick sizes based on row width, flow fan-out, and sink capacity. Commit limits preserve every change within a single source commit. Output expansion is controlled by your transform. With bounded inputs, ordinary streaming transforms and compact accumulators work on a batch at a time. The largest record, a complete source commit, and the cursor metadata still need to fit in memory. File cursors retain one name per consumed file. `fromRows` keeps the input prefix for validation. Full views, AUTO CDC, snapshot imports, `read()`, and the in-memory backend can use memory proportional to retained data. Choose `scan()` for large results.
+Pick sizes based on row width, flow fan-out, and sink capacity. Commit limits preserve every change within a single source commit. Output expansion is controlled by your transform. With bounded inputs, ordinary streaming transforms and compact accumulators work on a batch at a time. The largest record, a complete source commit, and the cursor metadata still need to fit in memory. File cursors retain one name per consumed file. `fromRows` keeps the input prefix for validation. AUTO CDC keeps the current batch and the history of its changed keys in working memory. Full views, snapshot imports, `read()`, and the in-memory backend can use memory proportional to retained data. Choose `scan()` for large results.
 
 When rebuilding with a bounded source, pass `fullRefresh: true` on the first call and use regular updates to finish the backlog. Each batch becomes visible on commit. Use a separate checkpoint during a rebuild if readers need the previous complete result throughout.
 
@@ -143,6 +143,20 @@ console.log(pipeline.read(history));
 ```
 
 The two versions are Lima on `[1, 5)` and Quito on `[5, 6)`. An active row has `__END_AT: null`. The engine indexes events by key and replays changed keys in sequence order. A delete closes the current version. An upsert preserves omitted fields. Set `ignoreNullUpdates: true` to retain existing values when partial updates contain nulls.
+
+With a SQLite checkpoint, `autoCdc` stores each key’s ordered events and output together. A late event
+reads and rebuilds that key’s history, preserving the first-seen order of keys. The update commits changed
+groups, source pages and offsets together. In the update metrics, `written` counts materialized rows for
+changed keys and `total` counts all visible rows. A delete can produce zero rows for a key in current-state mode.
+Views that query the complete result still read all their inputs.
+
+The first successful update of an older CDC checkpoint converts its source indexes into per-key history.
+Allow memory for reading the source once and disk space for retained events and materialized rows. A backup
+preserves the previous checkpoint for use with older builds. Use the upgraded build for every writer.
+
+Run `node benchmarks/cdc.mjs 1000000 5000` after building to ingest a million keys in 5,000-row batches.
+The benchmark reopens the checkpoint, inserts one late event, counts the SQLite group writes and verifies
+the resulting history and an idle restart.
 
 ## Snapshots
 

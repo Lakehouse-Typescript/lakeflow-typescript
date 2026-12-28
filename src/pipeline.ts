@@ -5,6 +5,7 @@ import {
   validateCdc,
   type ChangeOptions,
   type ChangeCursor,
+  type ChangeBatch,
   type Snapshot,
   type Sequence,
   type SnapshotOptions,
@@ -71,7 +72,7 @@ interface Node {
   flows: Flow[];
   checks: readonly Expectation<object>[];
   settings: object;
-  evaluate: (state: State) => Awaitable<readonly object[]>;
+  evaluate: (state: State) => Awaitable<readonly object[] | ChangeBatch>;
 }
 
 export class Pipeline {
@@ -306,14 +307,17 @@ export class Pipeline {
       'autoCdc',
       [source],
       (state) => {
-        const result = changes(
-          state.tables.slice(source.name) as T[],
+        const previous = state.cursors.get(name) as ChangeCursor | undefined;
+        const offset = previous?.groups ? 0 : (previous?.offset ?? 0);
+        const { cursor, batch } = changes(
+          state.tables.slice(source.name, offset) as T[],
           options,
-          state.tables.lengths.has(name) ? state.tables.slice(name) : [],
-          state.cursors.get(name) as ChangeCursor | undefined,
+          previous,
+          state.tables.lengths.get(name) ?? 0,
+          (keys) => state.tables.keyed.history(name, keys),
         );
-        state.cursors.set(name, result.cursor);
-        return result.output;
+        state.cursors.set(name, cursor);
+        return batch;
       },
       {},
       { keys, except, storedAs, ignoreNullUpdates },
@@ -421,7 +425,15 @@ export class Pipeline {
             expectations: expectations.map((rule) => ({ ...rule, passed: 0, failed: 0 })),
           };
           event.metrics.push(metrics);
-          const rows = validateRows(structuredClone(await node.evaluate(state)), node.checks, metrics);
+          const result = await node.evaluate(state);
+          if (kind === 'autoCdc') {
+            const batch = result as ChangeBatch;
+            state.tables.writeChanges(name, batch);
+            metrics.evaluated = metrics.written = batch.written;
+            metrics.total = batch.total;
+            continue;
+          }
+          const rows = validateRows(structuredClone(result as readonly object[]), node.checks, metrics);
           const append = kind === 'source' || kind === 'streamingTable';
           metrics.total = state.tables.write(name, rows, append);
         }

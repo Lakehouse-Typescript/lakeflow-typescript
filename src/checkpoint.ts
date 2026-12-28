@@ -3,6 +3,8 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { deserialize, serialize } from 'node:v8';
+import type { KeyGroup, KeyHistory } from './cdc.js';
+import { KeyedTables, type VisitGroup } from './keyed.js';
 import type { Metrics } from './quality.js';
 import { pageSize, Tables } from './tables.js';
 
@@ -13,7 +15,8 @@ interface Metadata {
   offsets: Map<string, number>;
 }
 interface Stored extends Metadata {
-  layout: 2;
+  layout: 2 | 3;
+  keyed?: Set<string>;
   lengths: Map<string, number>;
 }
 interface Legacy extends Metadata {
@@ -70,6 +73,7 @@ function transaction<T>(db: DatabaseSync, write: boolean, action: () => T): T {
 export class Checkpoint {
   private state = empty();
   private rows = new Map<string, object[]>();
+  private groups = new Map<string, Map<string, KeyGroup>>();
   private updates: Update[] = [];
   private deliveries = new Map<string, number>();
   private path: string | undefined;
@@ -91,6 +95,11 @@ export class Checkpoint {
         CREATE TABLE IF NOT EXISTS row_pages (
           pipeline TEXT, dataset TEXT, end_row INTEGER, data BLOB NOT NULL,
           PRIMARY KEY(pipeline, dataset, end_row)
+        );
+        CREATE TABLE IF NOT EXISTS cdc_groups (
+          pipeline TEXT, dataset TEXT, group_key TEXT, ordinal INTEGER, events BLOB NOT NULL,
+          row_count INTEGER NOT NULL, output BLOB NOT NULL,
+          PRIMARY KEY(pipeline, dataset, group_key), UNIQUE(pipeline, dataset, ordinal)
         );
         CREATE TABLE IF NOT EXISTS deliveries (
           pipeline TEXT, sink TEXT, position INTEGER, PRIMARY KEY (pipeline, sink)
@@ -118,15 +127,84 @@ export class Checkpoint {
       : fullRefresh
         ? empty(this.state.version)
         : structuredClone(this.state);
-    if ('layout' in stored && stored.layout !== 2) throw new Error('Unknown checkpoint layout');
+    if ('layout' in stored && stored.layout !== 2 && stored.layout !== 3)
+      throw new Error('Unknown checkpoint layout');
     const { version, definitions, cursors, offsets } = stored;
-    const tables = new Tables('lengths' in stored ? stored.lengths : new Map(), (name, from, to) =>
-      this.range(version, name, from, to),
+    const keyed = new KeyedTables(
+      ('keyed' in stored && stored.keyed) || new Set(),
+      (name, keys) => this.keyHistory(version, name, keys),
+      (name, ordinal, visit) => this.scanGroups(version, name, ordinal, visit),
+    );
+    const tables = new Tables(
+      'lengths' in stored ? stored.lengths : new Map(),
+      (name, from, to) => this.range(version, name, from, to),
+      keyed,
     );
     if ('rows' in stored) {
       for (const [name, rows] of stored.rows) tables.write(name, rows);
     }
     return { version, definitions, cursors, offsets, tables };
+  }
+
+  private keyHistory(version: number, name: string, keys: Iterable<string>) {
+    const result = new Map<string, KeyHistory>();
+    if (!this.path) {
+      checkVersion(this.state.version, version);
+      const stored = this.groups.get(name);
+      for (const key of keys) {
+        const group = stored?.get(key);
+        if (group)
+          result.set(key, {
+            ordinal: group.ordinal,
+            count: group.count,
+            events: structuredClone(group.events),
+          });
+      }
+      return result;
+    }
+    return this.withDb((db) =>
+      transaction(db, false, () => {
+        checkVersion(this.version(db), version);
+        const find = db.prepare(
+          'SELECT ordinal,events,row_count FROM cdc_groups WHERE pipeline=? AND dataset=? AND group_key=?',
+        );
+        for (const key of keys) {
+          const group = find.get(this.name, name, key);
+          if (group)
+            result.set(key, {
+              ordinal: Number(group.ordinal),
+              count: Number(group.row_count),
+              events: deserialize(group.events as Uint8Array),
+            });
+        }
+        return result;
+      }),
+    );
+  }
+
+  private scanGroups(version: number, name: string, ordinal: number, visit: VisitGroup) {
+    if (!this.path) {
+      checkVersion(this.state.version, version);
+      for (const [key, group] of this.groups.get(name) ?? []) {
+        if (group.ordinal >= ordinal && !visit(key, group.ordinal, group.count, () => group.rows)) break;
+      }
+      return;
+    }
+    this.withDb((db) =>
+      transaction(db, false, () => {
+        checkVersion(this.version(db), version);
+        const scan = db.prepare(`SELECT group_key,ordinal,row_count,output FROM cdc_groups
+          WHERE pipeline=? AND dataset=? AND ordinal>=? ORDER BY ordinal`);
+        for (const row of scan.iterate(this.name, name, ordinal)) {
+          if (
+            !visit(String(row.group_key), Number(row.ordinal), Number(row.row_count), () =>
+              deserialize(row.output as Uint8Array),
+            )
+          )
+            break;
+        }
+      }),
+    );
   }
 
   private range(version: number, name: string, from: number, to: number): object[] {
@@ -206,8 +284,28 @@ export class Checkpoint {
     if (refresh) {
       db.prepare('DELETE FROM deliveries WHERE pipeline = ?').run(this.name);
       db.prepare('DELETE FROM row_pages WHERE pipeline = ?').run(this.name);
+      db.prepare('DELETE FROM cdc_groups WHERE pipeline = ?').run(this.name);
     }
     const clear = db.prepare('DELETE FROM row_pages WHERE pipeline = ? AND dataset = ?');
+    if (tables.keyed.pending.size) {
+      const upsert =
+        db.prepare(`INSERT INTO cdc_groups(pipeline,dataset,group_key,ordinal,events,row_count,output)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(pipeline,dataset,group_key) DO UPDATE SET
+        events=excluded.events, row_count=excluded.row_count, output=excluded.output`);
+      for (const [name, batch] of tables.keyed.pending) {
+        if (!batch.start && !refresh) clear.run(this.name, name);
+        for (const [key, group] of batch.groups)
+          upsert.run(
+            this.name,
+            name,
+            key,
+            group.ordinal,
+            serialize(group.events),
+            group.count,
+            serialize(group.rows),
+          );
+      }
+    }
     const insert = db.prepare('INSERT INTO row_pages(pipeline,dataset,end_row,data) VALUES (?,?,?,?)');
     for (const [name, { offset, rows }] of tables.pending) {
       if (!offset && !refresh) clear.run(this.name, name);
@@ -220,7 +318,8 @@ export class Checkpoint {
 
   save(event: Update, next?: State) {
     const stored: Stored | undefined = next && {
-      layout: 2,
+      layout: next.tables.keyed.names.size ? 3 : 2,
+      keyed: next.tables.keyed.names,
       version: next.version,
       definitions: next.definitions,
       lengths: next.tables.lengths,
@@ -231,13 +330,26 @@ export class Checkpoint {
       if (next && stored) {
         checkVersion(this.state.version, next.version - 1);
         const committed = structuredClone(stored);
-        const updated = event.fullRefresh ? new Map<string, object[]>() : new Map(this.rows);
-        for (const [name, { offset, rows }] of next.tables.pending) {
-          const copy = structuredClone(rows);
-          updated.set(name, offset ? updated.get(name)!.concat(copy) : copy);
+        // Detach every pending value before publishing any part of the update.
+        const pending = structuredClone(next.tables.pending);
+        const deltas = structuredClone(next.tables.keyed.pending);
+        if (event.fullRefresh) {
+          this.rows.clear();
+          this.groups.clear();
+        }
+        for (const [name, { offset, rows }] of pending) {
+          if (offset) {
+            const existing = this.rows.get(name)!;
+            for (const row of rows) existing.push(row);
+          } else this.rows.set(name, rows);
+        }
+        for (const [name, batch] of deltas) {
+          this.rows.delete(name);
+          const storedGroups = this.groups.get(name) ?? new Map<string, KeyGroup>();
+          for (const [key, group] of batch.groups) storedGroups.set(key, group);
+          this.groups.set(name, storedGroups);
         }
         this.state = committed;
-        this.rows = updated;
         if (event.fullRefresh) this.deliveries.clear();
       }
       this.updates.push(structuredClone(event));
