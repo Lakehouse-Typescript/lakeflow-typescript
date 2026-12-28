@@ -1,6 +1,7 @@
 import type { State } from './checkpoint.js';
 import type { KeyGroup } from './cdc.js';
 import type { Awaitable } from './connect.js';
+import { checkUnicode } from './graph.js';
 import type { PendingChanges } from './keyed.js';
 import { validateRows, type Expectation, type Metrics } from './quality.js';
 
@@ -28,25 +29,30 @@ export async function pollView<T extends object, C>(
   const position = state.cursors.get(name) as Position<C> | undefined;
   const { cursor, updates } = await view.poll(position?.cursor);
   if (cursor === undefined || !Array.isArray(updates)) throw new Error('Invalid view batch for ' + name);
-  const keys = updates.map((update) => update.key);
-  if (new Set(keys).size !== keys.length || keys.some((key) => typeof key !== 'string' || !key.length))
-    throw new Error('Expected distinct view keys for ' + name);
-  const prior = position ? state.tables.keyed.outputs(name, keys) : new Map<string, KeyGroup>();
+  const batch = new Map<string, readonly T[]>();
+  for (const { key, rows } of updates) {
+    if (typeof key !== 'string' || !key.length || batch.has(key))
+      throw new Error('Expected distinct view keys for ' + name);
+    checkUnicode(key, 'view key');
+    batch.set(key, structuredClone(rows));
+  }
+  const nextCursor = structuredClone(cursor);
+  const prior = position ? state.tables.keyed.outputs(name, batch.keys()) : new Map<string, KeyGroup>();
   const start = position?.next ?? 0;
   let next = start;
   let total = state.tables.lengths.get(name) ?? 0;
   const groups = new Map<string, KeyGroup>();
-  for (const update of updates) {
-    const previous = prior.get(update.key);
-    const rows = validateRows(structuredClone(update.rows), checks, metrics);
+  for (const [key, input] of batch) {
+    const previous = prior.get(key);
+    const rows = validateRows(input, checks, metrics);
     total += rows.length - (previous?.count ?? 0);
-    groups.set(update.key, {
+    groups.set(key, {
       rows,
       events: [],
       ordinal: previous?.ordinal ?? next++,
       count: rows.length,
     });
   }
-  state.cursors.set(name, { cursor: structuredClone(cursor), next });
+  state.cursors.set(name, { cursor: nextCursor, next });
   return { start, groups, total, written: groups.size };
 }

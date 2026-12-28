@@ -67,3 +67,63 @@ test('a repeated replacement key fails before publication', async () => {
   await assert.rejects(p.run(), /distinct view keys/);
   assert.throws(() => p.read('sales'), /No committed/);
 });
+
+for (const durable of [false, true]) {
+  test('a malformed view key leaves the cursor and downstream rows intact, durable=' + durable, async (t) => {
+    const checkpoint = durable ? join(temporary(t), 'keys.sqlite') : undefined;
+    const cursors = [];
+    let updates = [
+      { key: 'shop-\ufffd', rows: [{ amount: 10 }] },
+      { key: 'shop-🚚', rows: [{ amount: 20 }] },
+    ];
+    function open() {
+      const p = new Pipeline('orders', { checkpoint });
+      const sales = p.incrementalView('sales', {
+        id: 'sales',
+        poll(cursor) {
+          cursors.push(cursor);
+          return { cursor: (cursor ?? 0) + 1, updates };
+        },
+      });
+      p.materializedView('copy', [sales], (rows) => rows);
+      return p;
+    }
+    let p = open();
+    await p.run();
+    for (const key of ['shop-\ud880', 'shop-\udfff']) {
+      updates = [
+        { key: 'shop-🚚', rows: [] },
+        { key, rows: [{ amount: 99 }] },
+      ];
+      await assert.rejects(p.run(), /well-formed Unicode/);
+      if (durable) p = open();
+      assert.deepEqual(p.read('sales'), [{ amount: 10 }, { amount: 20 }]);
+      assert.deepEqual(p.read('copy'), p.read('sales'));
+    }
+    updates = [{ key: 'shop-🚚', rows: [{ amount: 21 }] }];
+    await p.run();
+    assert.deepEqual(p.read('copy'), [{ amount: 10 }, { amount: 21 }]);
+    assert.deepEqual(cursors, [undefined, 1, 1, 1]);
+  });
+}
+
+test('pipeline and dataset names identify distinct SQLite records', () => {
+  assert.throws(() => new Pipeline('sales-\ud800'), /well-formed Unicode/);
+  const p = new Pipeline('sales-🚚');
+  assert.throws(() => p.createStreamingTable('jobs-\udfff'), /well-formed Unicode/);
+});
+
+test('a view captures each key once before checking rows', async () => {
+  const p = new Pipeline('orders');
+  let reads = 0;
+  const row = {
+    get key() {
+      return ++reads === 1 ? 'order' : 'other';
+    },
+    rows: [{ amount: 4 }],
+  };
+  p.incrementalView('sales', { id: 'v', poll: () => ({ cursor: 1, updates: [row] }) });
+  await p.run();
+  assert.equal(reads, 1);
+  assert.deepEqual(p.read('sales'), [{ amount: 4 }]);
+});

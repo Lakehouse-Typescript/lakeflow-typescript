@@ -291,6 +291,10 @@ try {
 }
 ```
 
+Use well-formed Unicode for pipeline names, dataset names and view keys. Each
+poll supplies a distinct, nonempty string for each changed group. Lakeflow
+validates these keys before publishing the rows and advancing the cursor.
+
 Each update replaces the rows belonging to changed keys. An empty group removes
 its previous rows. Lakeflow preserves first-seen key order and runs expectations
 on the incoming rows. The result and cursor commit together with the pipeline.

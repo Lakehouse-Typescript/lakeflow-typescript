@@ -3,8 +3,14 @@ export interface Step {
   dependencies: readonly string[];
 }
 
+// SQLite binds text as UTF-8. An unpaired surrogate would alias a literal U+FFFD.
+export function checkUnicode(value: string, field: string) {
+  if (/\p{Surrogate}/u.test(value)) throw new Error(`Expected well-formed Unicode in ${field}`);
+}
+
 export function checkName(name: string) {
   if (typeof name !== 'string' || !name.trim()) throw new Error('A nonempty name is required');
+  checkUnicode(name, 'name');
 }
 
 export function planSteps<T extends Step>(steps: Iterable<T>): T[] {
