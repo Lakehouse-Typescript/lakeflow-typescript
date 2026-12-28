@@ -2,7 +2,7 @@
 
 Build data pipelines in Node.js with typed sources, quality checks and SQLite checkpoints. Process new events incrementally and refresh materialized views over the results.
 
-Node.js 22.15+ · [Features](FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 

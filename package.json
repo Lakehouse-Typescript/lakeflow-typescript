@@ -2,11 +2,18 @@
   "name": "lakeflow-typescript",
   "version": "0.1.0",
   "description": "Run incremental data pipelines, track change history and orchestrate jobs locally in TypeScript.",
+  "keywords": [
+    "lakeflow",
+    "data-pipelines",
+    "incremental-processing",
+    "orchestration",
+    "typescript"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/lakeflow-typescript.git"
   },
-  "homepage": "https://github.com/Lakehouse-Typescript/lakeflow-typescript",
+  "homepage": "https://github.com/Lakehouse-Typescript/lakeflow-typescript#readme",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/lakeflow-typescript/issues"
   },
@@ -47,7 +54,8 @@
     "dist",
     "examples",
     "docs",
-    "FEATURES.md"
+    "FEATURES.md",
+    "GUIDE.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
