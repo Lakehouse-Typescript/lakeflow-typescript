@@ -7,6 +7,7 @@ export type { ChangeRow } from './feed.js';
 interface DeltaSource {
   id: string;
   version: bigint;
+  fingerprint?(first: bigint, last: bigint): Promise<string>;
   snapshot?(version: bigint): AsyncIterable<ChangeRow>;
   changes(first: bigint, last: bigint): AsyncIterable<ChangeRow>;
 }
@@ -14,6 +15,8 @@ interface DeltaSource {
 export interface DeltaCursor {
   tableId: string;
   version: bigint;
+  fingerprint?: string;
+  verifiedFrom?: bigint;
 }
 
 export interface DeltaChangeOptions {
@@ -57,6 +60,25 @@ export function deltaFeed(
     let last = !bootstrap && limit && first + limit - 1n < table.version ? first + limit - 1n : table.version;
     if (pending?.tableId === tableId && pending.version >= first && pending.version < last)
       last = pending.version;
+    const next: DeltaCursor = { tableId, version: last };
+    if (table.fingerprint) {
+      if (cursor) {
+        if (!cursor.fingerprint)
+          throw new Error('Initialize Delta snapshot verification with a full refresh.');
+        const from = cursor.verifiedFrom ?? cursor.version;
+        const base = await table.fingerprint(from, cursor.version);
+        if (base !== cursor.fingerprint)
+          throw new Error('Delta history changed at the saved version. Use a full refresh.');
+        // An idle poll keeps the full proof for the last batch of changes.
+        if (last === cursor.version) {
+          next.verifiedFrom = from;
+          next.fingerprint = base;
+        }
+      }
+      // The serialized endpoint is also the identity of a staged SQLite range.
+      next.verifiedFrom ??= bootstrap || first > last ? last : first;
+      next.fingerprint ??= await table.fingerprint(next.verifiedFrom, last);
+    }
     async function* rows() {
       if (bootstrap) {
         if (!table.snapshot) throw new Error('This source requires Delta history mode');
@@ -69,7 +91,7 @@ export function deltaFeed(
       rows: rows(),
       batchSize,
       signal,
-      cursor: { tableId, version: last },
+      cursor: next,
       hasMore: last < table.version,
     };
   });

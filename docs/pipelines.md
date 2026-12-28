@@ -115,6 +115,15 @@ change feed after that version. For local Delta, retain the commit timestamp
 and enable Change Data Feed for subsequent versions. For historical Delta
 loads, select a starting version with `start` instead of `initial: 'snapshot'`.
 
+Local Delta readers check the active files, deletion vectors and schema at
+the saved version and verify the JSON commits in the last processed batch.
+Keep that version and those commits available. Use `maxCommits` to bound
+the verification work per update. A snapshot bootstrap checks one commit.
+To initialize an older local Delta cursor or adopt a restored table with
+different files, run `await pipeline.run({ fullRefresh: true })` and reconcile
+the destination with the refreshed results. Shared Delta uses the registration
+ID and version supplied by the provider.
+
 SQLite stores each completed input page privately. A restart reopens the
 same range, verifies the saved prefix as the reader streams past it, and
 continues staging at the first missing image. A fully staged range can retry
@@ -451,6 +460,7 @@ Use the same checkpoint and delivery name to recover after a restart. An optiona
 
 - **Delta** — Enable change data feed for the requested range. `deltaChanges(path, { keys, start: 0n })` starts at the given [inclusive Delta version](https://docs.delta.io/delta-change-data-feed/). Keyed mode reconciles deletes and inserts in one commit, including overwrite carryovers and primary key changes. Each key can have one before-image and one after-image per commit. The original `deltaChanges(path, 0n)` form returns the feed with update preimages filtered out.
 - **Iceberg** — The local and catalog v2 and v3 adapter follows the main branch. It resumes after the stored snapshot, checks table identity, and uses the [snapshot sequence number](https://iceberg.apache.org/spec/) for ordering. Default history mode reads the retained changelog. For an initial load after older snapshots expire, use `icebergChanges(path, { keys, initial: 'snapshot' })` to start from live rows and follow subsequent changes. Retain the previous checkpoint snapshot for incremental reads.
+- **Iceberg schema changes** — The cursor records the current schema ID and the `schema.name-mapping.default` property. A rename or a new mapping can change the rows read from the same snapshot. Run `await pipeline.run({ fullRefresh: true })` after either changes and once for older checkpoints with a saved snapshot. The previous output stays available until the replay commits. An interrupted first load restarts its staging automatically when these settings change. Both bootstrap modes apply the current schema.
 - **Recovery** — Keep a single writer per destination. The source commits before delivery. Each stream and delivery name has an independent position. `deliver` advances it after the callback succeeds and returns the number of delivered events. A process exit after a target commit can replay that batch. The merge helpers are designed for this at-least-once behavior. Keep the same delivery name for retries and open the latest target handle inside each callback. A full refresh resets delivery positions. After a source replacement or history reset, reconcile the full destination with a complete publication.
 
 ### Complete table publication

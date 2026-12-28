@@ -18,6 +18,9 @@ export interface IcebergChange extends Record<string, unknown> {
 interface IcebergCursor {
   tableId: string;
   snapshotId: bigint | null;
+  // Older checkpoints omit both fields. Null records an absent name mapping.
+  schemaId?: number | null;
+  nameMapping?: string | null;
 }
 
 export interface IcebergCatalogSource {
@@ -79,6 +82,18 @@ export function icebergChanges(
         throw new Error('Iceberg CDC requires a table UUID and snapshot sequence numbers');
       if (cursor && cursor.tableId !== tableId)
         throw new Error('Iceberg source replaced. Use a full refresh.');
+      // The same snapshot can read differently after a column rename or
+      // a change to the name mapping for files without field IDs.
+      const schemaId = table.schema['schema-id'] ?? null;
+      const nameMapping = table.metadata.properties?.['schema.name-mapping.default'] ?? null;
+      const sameProjection = (saved: IcebergCursor) =>
+        saved.schemaId === schemaId && saved.nameMapping === nameMapping;
+      if (cursor?.snapshotId != null && !sameProjection(cursor)) {
+        if (cursor.schemaId === undefined || cursor.nameMapping === undefined)
+          throw new Error('Use a full refresh to initialize the Iceberg schema and name mapping.');
+        throw new Error('Iceberg schema or name mapping changed. Use a full refresh.');
+      }
+      const staged = pending?.tableId === tableId && sameProjection(pending) ? pending.snapshotId : null;
       const names = table.schema.fields.map((field) => field.name);
       for (const name of names)
         if (reserved.has(name)) throw new Error(`Reserved Iceberg change column: ${name}`);
@@ -89,7 +104,7 @@ export function icebergChanges(
       const bootstrap = !cursor && initial === 'snapshot';
       const snapshots = new Map(table.metadata.snapshots?.map((s) => [s['snapshot-id'], s]));
       let end = snapshotId;
-      if (head && (pending || cursor?.snapshotId != null || (limit !== undefined && !bootstrap))) {
+      if (head && (staged != null || cursor?.snapshotId != null || (limit !== undefined && !bootstrap))) {
         const lineage: bigint[] = [];
         let id: bigint | undefined = head['snapshot-id'];
         const seen = new Set<bigint>();
@@ -103,9 +118,9 @@ export function icebergChanges(
           throw new Error('The Iceberg checkpoint snapshot must be a retained ancestor. Use a full refresh.');
         if (!bootstrap && limit !== undefined && lineage.length > limit)
           end = lineage[lineage.length - limit]!;
-        if (pending?.tableId === tableId && pending.snapshotId != null && seen.has(pending.snapshotId)) {
-          const commits = lineage.length - lineage.indexOf(pending.snapshotId);
-          if (bootstrap || limit === undefined || commits <= limit) end = pending.snapshotId;
+        if (staged != null && seen.has(staged)) {
+          const commits = lineage.length - lineage.indexOf(staged);
+          if (bootstrap || limit === undefined || commits <= limit) end = staged;
         }
       }
       function image(row: Record<string, unknown>, type: 'insert' | 'delete', id: bigint): ChangeRow {
@@ -125,6 +140,8 @@ export function icebergChanges(
         if (bootstrap) {
           for await (const row of table.scan({
             snapshotId: end,
+            // Pin the data files while projecting the same schema as the change feed.
+            useSnapshotSchema: false,
             signal,
             fileConcurrency: 1,
             rowGroupConcurrency: 1,
@@ -152,7 +169,7 @@ export function icebergChanges(
         format: 'Iceberg',
         batchSize,
         signal,
-        cursor: { tableId, snapshotId: end },
+        cursor: { tableId, snapshotId: end, schemaId, nameMapping },
         hasMore: end !== snapshotId,
       };
     },
