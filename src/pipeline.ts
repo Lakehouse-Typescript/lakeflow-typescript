@@ -18,6 +18,7 @@ import type { Awaitable, Connector } from './connect.js';
 import { checkAccumulator, groupedAggregate } from './grouped.js';
 import { checkName, planSteps } from './graph.js';
 import { validateRows, type Expectation, type Metrics } from './quality.js';
+import { pollView, type IncrementalView } from './incremental.js';
 
 type Kind =
   | 'source'
@@ -25,6 +26,7 @@ type Kind =
   | 'aggregate'
   | 'aggregateByKey'
   | 'materializedView'
+  | 'incrementalView'
   | 'temporaryView'
   | 'autoCdc'
   | 'autoCdcFromSnapshot';
@@ -319,6 +321,23 @@ export class Pipeline {
     return this.view(name, 'materializedView', inputs, query, options);
   }
 
+  /** Consume keyed replacements and acknowledge their cursor with the pipeline checkpoint. */
+  incrementalView<T extends object, C>(
+    name: string,
+    view: IncrementalView<T, C>,
+    options?: TableOptions<T>,
+  ) {
+    checkName(view.id);
+    return this.add<T, 'incrementalView'>(
+      name,
+      'incrementalView',
+      [],
+      (state, metrics) => pollView(view, state, metrics, this.nodes.get(name)!.checks),
+      options,
+      { view: view.id },
+    );
+  }
+
   temporaryView<const D extends readonly Dataset[], T extends object>(
     name: string,
     inputs: D,
@@ -514,7 +533,7 @@ export class Pipeline {
           event.metrics.push(metrics);
           const result = await node.evaluate(state, metrics);
           if (result === undefined && state.tables.staged.has(name)) continue;
-          if (kind === 'autoCdc' || kind === 'aggregateByKey') {
+          if (kind === 'autoCdc' || kind === 'aggregateByKey' || kind === 'incrementalView') {
             const batch = result as PendingChanges;
             state.tables.writeChanges(name, batch);
             if (kind === 'autoCdc') metrics.evaluated = batch.written;

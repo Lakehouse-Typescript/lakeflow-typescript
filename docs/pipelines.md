@@ -6,6 +6,10 @@
 
 `jsonFiles(directory)` reads complete, immutable `.jsonl` and `.ndjson` files in filename order per batch. Progress tracks individual filenames, so a file arriving later with an earlier name still gets picked up. Use a temporary extension while writing and rename the file into place once complete. A decoder passed as the second argument can validate each parsed object.
 
+Both whole-file and bounded reads preserve plain integers outside JavaScript’s safe range as `bigint` before calling `decode`, including values in nested records and arrays. For example, `9007199254740993` arrives as `9007199254740993n`. Safe integers, decimals and exponent notation use `number`. Quoted IDs stay strings. The CLI prints `bigint` values as decimal strings.
+
+For CDC sequences that span the safe-integer boundary, use `sequenceBy: row => BigInt(row.seq)` to keep one sequence type. Run a full refresh from the original files to rebuild a checkpoint that contains previously rounded IDs.
+
 `fileArrivals(directory, { pollMs, signal })` yields the existing filenames on startup, then newly discovered names once per watcher lifetime. The [watch example](../examples/watch.mjs) awaits the current job before polling again. The pipeline checkpoint controls which files contribute new rows across restarts.
 
 A custom connector returns a batch and the cursor for the next read. Give each source a stable identity that captures its configuration. Use plain records and structured-cloneable cursor values.
@@ -215,7 +219,15 @@ await pipeline.run();
 console.log(pipeline.read(history));
 ```
 
-The two versions are Lima on `[1, 5)` and Quito on `[5, 6)`. An active row has `__END_AT: null`. The engine indexes events by key and replays changed keys in sequence order. A delete closes the current version. An upsert preserves omitted fields. Set `ignoreNullUpdates: true` to retain existing values when partial updates contain nulls.
+The two versions are Lima on `[1, 5)` and Quito on `[5, 6)`. An active row has `__END_AT: null`. The engine indexes events by key and replays changed keys in sequence order. A delete closes the current version. A later insert starts a fresh row.
+
+By default, an upsert preserves omitted top-level fields and replaces each supplied field in full.
+Set `ignoreNullUpdates: true` to merge plain nested records field by field and keep existing values
+where the update omits a field or supplies `null` or `undefined`. For example, applying
+`{ address: { city: null, zip: '75001' } }` to `{ address: { city: 'Paris', zip: '75000' } }`
+keeps Paris and updates the ZIP code to 75001. Arrays, dates and binary values are replaced in full.
+To apply this behavior to every key in an existing checkpoint, replay the complete feed with
+`await pipeline.run({ fullRefresh: true })`.
 
 With a SQLite checkpoint, `autoCdc` stores each key’s ordered events and output together. A late event
 reads and rebuilds that key’s history, preserving the first-seen order of keys. The update commits changed
@@ -245,6 +257,38 @@ const customers = pipeline.autoCdcFromSnapshot('customers', snapshot, {
 ```
 
 Each extract contains one row per key. Missing keys become deletes. Unchanged keys keep their original start version. A full refresh starts history with the supplied extract.
+
+## Maintain an Enzyme view
+
+Install the local `enzyme-typescript` archive alongside Lakeflow. Use a Delta
+table with change data feed enabled and a durable checkpoint for each engine.
+
+```ts
+import { Enzyme } from 'enzyme-typescript';
+import { Pipeline } from 'lakeflow-typescript';
+
+const engine = new Enzyme({ checkpoint: './views.sqlite' }).registerDelta('orders', './orders');
+try {
+  const sales = engine.view('sales', 'SELECT city, SUM(cents) AS total FROM orders GROUP BY city');
+  const job = new Pipeline('daily', { checkpoint: './jobs.sqlite' });
+  const totals = job.incrementalView('totals', sales);
+  await job.run();
+  console.table(job.read(totals));
+} finally {
+  engine.close();
+}
+```
+
+Each update replaces the rows belonging to changed keys. An empty group removes
+its previous rows. Lakeflow preserves first-seen key order and runs expectations
+on the incoming rows. The result and cursor commit together with the pipeline.
+A failed update can replay the same changes from Enzyme. Use
+`job.run({ fullRefresh: true })` to initialize Lakeflow from the current view
+after its cursor expires.
+
+For a dedicated merge destination, use `job.connect('changes', sales.changes(['city']))`
+and send that stream through `deliver` with `mergeIceberg` or `mergeDelta`. Use
+all the projected grouping columns as non-null keys.
 
 ## Spark SQL
 

@@ -71,6 +71,107 @@ test('composite keys, bigint sequences, partial updates and null behavior', asyn
   assert.throws(() => p.autoCdc('bad', src, { ...options, except: ['id'] }), /retained/);
 });
 
+test('partial updates preserve nested fields through late events, restarts and deletes', async (t) => {
+  const checkpoint = join(temporary(t), 'nested');
+  const first = { address: { city: 'Paris', zip: '75000' }, name: 'Ada' };
+  const last = { address: { city: null, zip: '69001' }, name: null };
+  const feed = [
+    { id: 1, seq: 1, profile: first },
+    { id: 1, seq: 3, profile: last },
+  ];
+  function open() {
+    const p = new Pipeline('nested', { checkpoint });
+    const src = p.connect('feed', fromRows(feed));
+    const partial = { ...options, ignoreNullUpdates: true };
+    p.autoCdc('current', src, partial);
+    p.autoCdc('history', src, { ...partial, storedAs: 2 });
+    p.autoCdc('replace', src, options);
+    return p;
+  }
+  await open().run();
+  assert.deepEqual(open().read('replace'), [{ id: 1, profile: last }]);
+  assert.deepEqual(open().read('current'), [
+    { id: 1, profile: { address: { city: 'Paris', zip: '69001' }, name: 'Ada' } },
+  ]);
+
+  feed.push({ id: 1, seq: 2, profile: { address: { city: 'Lyon' } } });
+  await open().run();
+  const second = { address: { city: 'Lyon', zip: '75000' }, name: 'Ada' };
+  const third = { address: { city: 'Lyon', zip: '69001' }, name: 'Ada' };
+  assert.deepEqual(open().read('current'), [{ id: 1, profile: third }]);
+  feed.push({ id: 1, seq: 4, op: 'delete' }, { id: 1, seq: 5, profile: { name: null } });
+  await open().run();
+  assert.deepEqual(open().read('current'), [{ id: 1, profile: { name: null } }]);
+  assert.deepEqual(open().read('history'), [
+    { id: 1, profile: first, __START_AT: 1, __END_AT: 2 },
+    { id: 1, profile: second, __START_AT: 2, __END_AT: 3 },
+    { id: 1, profile: third, __START_AT: 3, __END_AT: 4 },
+    { id: 1, profile: { name: null }, __START_AT: 5, __END_AT: null },
+  ]);
+});
+
+test('partial updates replace arrays, dates and bytes and treat special names as data', async () => {
+  const p = new Pipeline('values');
+  const before = {
+    ['__proto__']: { city: 'Paris', zip: '75000' },
+    constructor: 'original',
+    op: 'nested',
+    tags: ['one', 'two'],
+    modified: new Date(0),
+    bytes: new Uint8Array([1, 2]),
+  };
+  const patch = {
+    ['__proto__']: { city: null, zip: '75001' },
+    constructor: undefined,
+    tags: [null],
+    modified: new Date(1000),
+    bytes: new Uint8Array([3]),
+    seq: 10,
+  };
+  const feed = [
+    { id: 1, seq: 1, profile: before },
+    { id: 1, seq: 2, profile: patch },
+    { id: 1, seq: 3, profile: null },
+  ];
+  const src = p.connect('feed', fromRows(feed));
+  p.autoCdc('current', src, { ...options, ignoreNullUpdates: true });
+  await p.run();
+  assert.deepEqual(p.read('current'), [
+    {
+      id: 1,
+      profile: {
+        ...patch,
+        ['__proto__']: { city: 'Paris', zip: '75001' },
+        constructor: 'original',
+        op: 'nested',
+      },
+    },
+  ]);
+  assert.deepEqual(p.read(src), feed);
+});
+
+test('shared nested patches preserve each previous value and circular references', async () => {
+  const p = new Pipeline('shared');
+  const left = { city: 'Paris' };
+  left.self = left;
+  const patch = { city: null, active: true };
+  patch.self = patch;
+  const events = [
+    { id: 1, seq: 1, left, alias: left, right: { city: 'Lyon' } },
+    { id: 1, seq: 2, left: patch, alias: patch, right: patch },
+  ];
+  const src = p.connect('feed', fromRows(events));
+  p.autoCdc('out', src, { ...options, ignoreNullUpdates: true, storedAs: 2 });
+  await p.run();
+  const [prior, current] = p.read('out');
+  assert.equal(prior.left.active, undefined);
+  assert.equal(current.left.city, 'Paris');
+  assert.equal(current.right.city, 'Lyon');
+  assert.equal(current.left.active, true);
+  assert.equal(current.left.self, current.left);
+  assert.equal(current.alias, current.left);
+});
+
 test('CDC rejects invalid keys, sequences and reserved history columns', async () => {
   for (const row of [
     { id: null, seq: 1 },

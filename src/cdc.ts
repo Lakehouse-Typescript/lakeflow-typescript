@@ -9,6 +9,7 @@ export interface ChangeOptions<T, S extends Sequence, E extends Field<T> = never
   sequenceBy: (row: Readonly<T>) => S;
   applyAsDeletes?: (row: Readonly<T>) => boolean;
   except?: readonly E[];
+  /** Keep existing values for null or omitted fields, including inside plain nested records. */
   ignoreNullUpdates?: boolean;
   storedAs?: 1 | 2;
 }
@@ -54,6 +55,46 @@ function versioned(row: object, start: Sequence, end: Sequence | null) {
   if (Object.hasOwn(row, '__START_AT') || Object.hasOwn(row, '__END_AT'))
     throw new Error('Reserved CDC history column');
   return { ...row, __START_AT: start, __END_AT: end };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function upsert(
+  current: Record<string, unknown> | undefined,
+  row: object,
+  ignoreNulls: boolean,
+  excluded?: ReadonlySet<string>,
+  merged?: Map<object, Map<object, Record<string, unknown>>>,
+): Record<string, unknown> {
+  // A shared patch can apply to different prior values. Remember each pair
+  // before descending so repeated and cyclic references keep their identity.
+  const result = { ...current };
+  if (merged && current) {
+    const patches = merged.get(current) ?? new Map();
+    const cached = patches.get(row);
+    if (cached) return cached;
+    patches.set(row, result);
+    merged.set(current, patches);
+  }
+  for (const [key, input] of Object.entries(row)) {
+    if (excluded?.has(key)) continue;
+    let value = input;
+    if (ignoreNulls && current) {
+      if (value == null) continue;
+      if (isRecord(value) && Object.hasOwn(current, key) && isRecord(current[key])) {
+        merged ??= new Map();
+        value = upsert(current[key], value, true, undefined, merged);
+      }
+    }
+    if (key === '__proto__') {
+      Object.defineProperty(result, key, { value, writable: true, enumerable: true, configurable: true });
+    } else result[key] = value;
+  }
+  return result;
 }
 
 interface ChangeEvent {
@@ -143,10 +184,7 @@ export function changes<T extends object, S extends Sequence, E extends Field<T>
         current = undefined;
         continue;
       }
-      const values = Object.entries(row).filter(
-        ([key, value]) => !excluded.has(key) && !(options.ignoreNullUpdates && current && value == null),
-      );
-      current = { ...current, ...Object.fromEntries(values) };
+      current = upsert(current, row, options.ignoreNullUpdates ?? false, excluded);
     }
     group.events.length = unique;
     if (current && prior)

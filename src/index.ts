@@ -31,3 +31,4 @@ export {
 export type { Sequence, ChangeOptions, SnapshotOptions, Versioned } from './cdc.js';
 export type { Update } from './checkpoint.js';
 export type { TableChange } from './merge.js';
+export type { IncrementalView } from './incremental.js';

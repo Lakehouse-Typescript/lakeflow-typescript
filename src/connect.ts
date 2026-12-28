@@ -138,7 +138,21 @@ async function* lines(path: string, partial?: PartialFile) {
   }
 }
 
-/** Discover immutable .jsonl and .ndjson files by name, including late arrivals. */
+function exactInteger(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value !== 'number' || Number.isSafeInteger(value)) return value;
+  const token = context?.source;
+  return token && /^-?\d+$/.test(token) ? BigInt(token) : value;
+}
+
+function parseRecord(text: string): unknown {
+  // Only plain integers with at least 16 digits can need the original token.
+  return /\d{16}/.test(text) ? JSON.parse(text, exactInteger) : JSON.parse(text);
+}
+
+/**
+ * Discover immutable .jsonl and .ndjson files by name, including late arrivals.
+ * Plain integers outside the safe number range reach decode as bigint.
+ */
 export function jsonFiles<T extends object = Record<string, unknown>>(
   directory: string,
   decode?: (value: unknown) => T,
@@ -174,7 +188,7 @@ export function jsonFiles<T extends object>(
         )) {
           if (!text.trim()) continue;
           try {
-            const row = decode(JSON.parse(text));
+            const row = decode(parseRecord(text));
             if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Expected a record');
             rows.push(row);
           } catch (cause) {
