@@ -113,6 +113,51 @@ test('pipeline and dataset names identify distinct SQLite records', () => {
   assert.throws(() => p.createStreamingTable('jobs-\udfff'), /well-formed Unicode/);
 });
 
+test('SQLite scans keep a view key distinct from its prefix across replacements and deletes', async (t) => {
+  const checkpoint = join(temporary(t), 'keys.sqlite');
+  const prefix = 'shop-🚚';
+  const suffix = prefix + '\0west';
+  const batches = [
+    [
+      [prefix, 10],
+      [suffix, 20],
+    ],
+    [
+      [suffix, 21],
+      [prefix, 11],
+    ],
+    [[prefix, null]],
+    [
+      [prefix, 12],
+      [suffix, null],
+    ],
+  ];
+  function open() {
+    const p = new Pipeline('orders', { checkpoint });
+    const sales = p.incrementalView('sales', {
+      id: 'sales',
+      poll(cursor = 0) {
+        const updates = batches[cursor].map(([key, amount]) => ({
+          key,
+          rows: amount === null ? [] : [{ amount }],
+        }));
+        return { cursor: cursor + 1, updates };
+      },
+    });
+    p.materializedView('copy', [sales], (rows) => rows);
+    return p;
+  }
+  for (const amounts of [[10, 20], [11, 21], [21], [12]]) {
+    await open().run();
+    const p = open();
+    assert.deepEqual(
+      p.read('sales'),
+      amounts.map((amount) => ({ amount })),
+    );
+    assert.deepEqual(p.read('copy'), p.read('sales'));
+  }
+});
+
 test('a view captures each key once before checking rows', async () => {
   const p = new Pipeline('orders');
   let reads = 0;

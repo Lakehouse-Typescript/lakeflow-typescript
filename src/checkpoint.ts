@@ -202,11 +202,15 @@ export class Checkpoint {
     this.withDb((db) =>
       transaction(db, false, () => {
         checkVersion(this.version(db), version);
-        const scan = db.prepare(`SELECT group_key,ordinal,row_count,output FROM cdc_groups
+        // Older node:sqlite readers truncate TEXT at NUL. Quote only on read
+        // so existing checkpoints and indexed lookups keep their original keys.
+        const scan =
+          db.prepare(`SELECT json_quote(group_key) AS key_json,ordinal,row_count,output FROM cdc_groups
           WHERE pipeline=? AND dataset=? AND ordinal>=? ORDER BY ordinal`);
         for (const row of scan.iterate(this.name, name, ordinal)) {
+          const key: string = JSON.parse(String(row.key_json));
           if (
-            !visit(String(row.group_key), Number(row.ordinal), Number(row.row_count), () =>
+            !visit(key, Number(row.ordinal), Number(row.row_count), () =>
               deserialize(row.output as Uint8Array),
             )
           )
