@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
-export type Sequence = number | bigint | string;
+type Scalar = number | bigint | string;
+export type Sequence = Scalar | readonly [Scalar, ...Scalar[]];
 type Field<T> = Extract<keyof T, string>;
 export type Versioned<T, S> = T & { __START_AT: S; __END_AT: S | null };
 
@@ -20,14 +21,22 @@ export interface SnapshotOptions<T, S extends Sequence> {
   storedAs?: 1 | 2;
 }
 
-function scalar(value: unknown): value is Sequence {
+function scalar(value: unknown): value is Scalar {
   return typeof value === 'string' || typeof value === 'bigint' || Number.isFinite(value);
+}
+
+function checkInteger(value: unknown, key?: string) {
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+    const field = key === undefined ? 'CDC sequence or snapshot version' : `key "${key}"`;
+    throw new RangeError(`Unsafe integer for ${field}. Supply the original value as bigint or string.`);
+  }
 }
 
 export function keyOf(row: object, keys: readonly string[]) {
   return JSON.stringify(
     keys.map((key) => {
       const value = Object.hasOwn(row, key) ? Reflect.get(row, key) : undefined;
+      checkInteger(value, key);
       if (!scalar(value) && typeof value !== 'boolean') throw new Error(`Invalid CDC key: ${key}`);
       return [typeof value, String(value)];
     }),
@@ -45,9 +54,39 @@ export function validateCdc(keys: readonly string[], type: number, except: reado
   }
 }
 
-function compare(a: Sequence, b: Sequence) {
-  if (!scalar(a) || !scalar(b) || typeof a !== typeof b)
+function checkedPart(value: unknown, first?: Sequence): Scalar {
+  checkInteger(value);
+  checkInteger(first);
+  if (!scalar(value) || (first !== undefined && typeof value !== typeof first))
     throw new Error('Expected a consistent CDC sequence type');
+  return value;
+}
+
+function sequence(value: Sequence, first?: Sequence): Sequence {
+  if (!Array.isArray(value)) return checkedPart(value, first);
+  const size = value.length;
+  if (!size || (first !== undefined && (typeof first !== 'object' || first.length !== size)))
+    throw new Error('Expected a consistent CDC sequence type and a nonempty tuple of fixed length');
+
+  // Callbacks may reuse their array. Own each position and validate even the
+  // trailing components that a lexicographic comparison might skip.
+  const part = (i: number) =>
+    checkedPart(
+      Object.hasOwn(value, i) ? value[i] : undefined,
+      typeof first === 'object' ? first[i] : undefined,
+    );
+  const copy: [Scalar, ...Scalar[]] = [part(0)];
+  for (let i = 1; i < size; i++) copy.push(part(i));
+  return copy;
+}
+
+function compare(a: Sequence, b: Sequence) {
+  if (typeof a === 'object' && typeof b === 'object') {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+    }
+    return 0;
+  }
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
@@ -148,9 +187,8 @@ export function changes<T extends object, S extends Sequence, E extends Field<T>
     const row = rows[index]!;
     const input = structuredClone(row);
     const key = keyOf(input, options.keys);
-    const at = options.sequenceBy(input);
+    const at = sequence(options.sequenceBy(input), cursor.first);
     cursor.first ??= at;
-    compare(cursor.first, at);
     const deleted = options.applyAsDeletes ? options.applyAsDeletes(input) : false;
     if (typeof deleted !== 'boolean') throw new Error('Expected a boolean CDC delete predicate');
     const group = batch.groups.get(key) ?? { ordinal: start + index, events: [], count: 0, rows: [] };
@@ -173,7 +211,7 @@ export function changes<T extends object, S extends Sequence, E extends Field<T>
     let unique = 0;
     for (const event of group.events) {
       const row = event.row;
-      if (prior && prior.at === event.at) {
+      if (prior && compare(prior.at, event.at) === 0) {
         if (isDeepStrictEqual(prior.row, row)) continue;
         throw new Error(`Conflicting CDC events at sequence ${event.at}`);
       }
@@ -205,11 +243,12 @@ export interface Snapshot {
 export function snapshot(
   rows: readonly object[],
   keys: readonly string[],
-  at: Sequence,
+  version: Sequence,
   type: number,
   last?: Snapshot,
 ) {
-  const order = compare(at, last ? last.at : at);
+  const at = sequence(version, last?.at);
+  const order = last ? compare(at, last.at) : 0;
   if (order < 0) throw new Error('Snapshot version moved backwards');
   const active: Snapshot['active'] = new Map();
   const history = last?.history ?? [];

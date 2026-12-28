@@ -6,9 +6,13 @@
 
 `jsonFiles(directory)` reads complete, immutable `.jsonl` and `.ndjson` files in filename order per batch. Progress tracks individual filenames, so a file arriving later with an earlier name still gets picked up. Use a temporary extension while writing and rename the file into place once complete. A decoder passed as the second argument can validate each parsed object.
 
+Each record is checked for valid UTF-8 before decoding. Encoding errors include the filename and line number and leave the last successful checkpoint intact. After correcting a partially consumed file, run a full refresh to replay it from the beginning.
+
 Both whole-file and bounded reads preserve plain integers outside JavaScript’s safe range as `bigint` before calling `decode`, including values in nested records and arrays. For example, `9007199254740993` arrives as `9007199254740993n`. Safe integers, decimals and exponent notation use `number`. Quoted IDs stay strings. The CLI prints `bigint` values as decimal strings.
 
-For CDC sequences that span the safe-integer boundary, use `sequenceBy: row => BigInt(row.seq)` to keep one sequence type. Run a full refresh from the original files to rebuild a checkpoint that contains previously rounded IDs.
+For large integer keys, CDC sequences and snapshot versions, supply the original digits as a plain JSON integer or a quoted string. For example, write `9007199254740993` or `"9007199254740993"`. Use `sequenceBy: row => BigInt(row.seq)` on these inputs to keep numeric ordering across the safe-integer boundary. Use one type per key throughout the feed.
+
+Lakeflow checks integer precision when grouping, comparing changes and merging keyed rows. An unsafe integer `number` in a key, sequence or snapshot version stops the update and preserves the last successful checkpoint. Correct the value at the source and retry. Run a full refresh from the original files to rebuild a checkpoint that contains previously rounded IDs.
 
 `fileArrivals(directory, { pollMs, signal })` yields the existing filenames on startup, then newly discovered names once per watcher lifetime. The [watch example](../examples/watch.mjs) awaits the current job before polling again. The pipeline checkpoint controls which files contribute new rows across restarts.
 
@@ -200,7 +204,15 @@ Adding a dataset or a new flow preserves existing progress. When changing an exi
 
 ## Change feeds
 
-Choose `storedAs: 1` for current state or `storedAs: 2` for history. Use a nonempty key list and a consistent sequence type of finite number, bigint, or string. Strings sort lexicographically. A key and sequence identify a unique change. Identical duplicate events collapse and conflicting events raise an error.
+Choose `storedAs: 1` for current state or `storedAs: 2` for history. Use a nonempty key list. A key and sequence identify a unique change. Identical duplicate events collapse and conflicting events raise an error.
+
+Use a finite number, bigint, string or a nonempty tuple of these values for `sequenceBy`.
+When several changes share a millisecond, use `sequenceBy: row => [row.timestamp, row.position]`
+with a numeric timestamp and a bigint source position. Lakeflow compares components from left
+to right, so `[42, 2n]` comes before `[42, 10n]`. Strings sort lexicographically. Keep the tuple
+length and each component’s type consistent across keys and restarts. History records the complete
+tuple in `__START_AT` and `__END_AT`. To switch an existing feed from a scalar to a tuple,
+replay it with `await pipeline.run({ fullRefresh: true })`.
 
 ```ts
 const feed = pipeline.connect('changes', fromRows([
@@ -245,7 +257,7 @@ the resulting history and an idle restart.
 
 ## Snapshots
 
-For complete extracts, stage the rows and version from the same consistent snapshot. Supply increasing versions. A repeated version with identical rows is safe to replay.
+For complete extracts, stage the rows and version from the same consistent snapshot. Supply increasing versions. A repeated version with identical rows is safe to replay. Versions follow the same ordering rules as CDC sequences, including tuples such as `version: () => [batch.timestamp, batch.position]`.
 
 ```ts
 const snapshot = pipeline.temporaryView('extract', [], () => batch.rows);

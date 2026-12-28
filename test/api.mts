@@ -23,6 +23,23 @@ const versions = p.autoCdc('changes', input, {
 });
 const start: number = p.read(versions)[0]!.__START_AT;
 const id: number = p.read(versions)[0]!.id;
+const ordered = p.autoCdc('ordered', input, {
+  keys: ['id'],
+  sequenceBy: (row) => [row.seq, BigInt(row.id), row.op],
+  storedAs: 2,
+});
+const order: readonly [number, bigint, string] = p.read(ordered)[0]!.__START_AT;
+const until: readonly [number, bigint, string] | null = p.read(ordered)[0]!.__END_AT;
+const snapshots = p.autoCdcFromSnapshot('snapshots', input, {
+  keys: ['id'],
+  version: () => [Date.now(), BigInt(id)],
+  storedAs: 2,
+});
+const snapshotStart: readonly [number, bigint] = p.read(snapshots)[0]!.__START_AT;
+// @ts-expect-error A compound sequence must contain at least one component.
+p.autoCdc('empty', input, { keys: ['id'], sequenceBy: () => [] });
+// @ts-expect-error Components must be scalar positions.
+p.autoCdc('nested', input, { keys: ['id'], sequenceBy: (row) => [row.seq, [row.op]] });
 // @ts-expect-error Removed columns stay out of the result.
 p.read(versions)[0]!.op;
 // @ts-expect-error Materialized results support replacement and require a batch read.

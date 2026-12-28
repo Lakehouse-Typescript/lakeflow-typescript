@@ -1,4 +1,5 @@
 import type { Feed } from './feed.js';
+import { isUtf8 } from 'node:buffer';
 import { open, readdir } from 'node:fs/promises';
 import { positiveSize } from './tables.js';
 import { checkName } from './graph.js';
@@ -126,13 +127,12 @@ async function* lines(path: string, partial?: PartialFile) {
         const bytes = parts.length ? Buffer.concat([...parts, piece]) : piece;
         parts = [];
         offset += bytes.length + 1;
-        yield { text: bytes.toString('utf8'), line: ++line, offset, size, modified };
+        yield { bytes, line: ++line, offset, size, modified };
         start = end + 1;
       }
       if (start < chunk.length) parts.push(chunk.subarray(start));
     }
-    if (parts.length)
-      yield { text: Buffer.concat(parts).toString('utf8'), line: ++line, offset: size, size, modified };
+    if (parts.length) yield { bytes: Buffer.concat(parts), line: ++line, offset: size, size, modified };
   } finally {
     await file.close();
   }
@@ -182,10 +182,13 @@ export function jsonFiles<T extends object>(
         files.unshift(partial.name);
       }
       for (const [index, name] of files.entries()) {
-        for await (const { text, line, offset, size, modified } of lines(
+        for await (const { bytes, line, offset, size, modified } of lines(
           join(root, name),
           partial?.name === name ? partial : undefined,
         )) {
+          // A replacement character could collapse distinct CDC keys into one.
+          if (!isUtf8(bytes)) throw new Error(`Invalid UTF-8 in ${name}:${line}`);
+          const text = bytes.toString('utf8');
           if (!text.trim()) continue;
           try {
             const row = decode(parseRecord(text));

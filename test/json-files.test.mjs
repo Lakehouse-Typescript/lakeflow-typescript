@@ -7,6 +7,52 @@ import { temporary } from './temp.mjs';
 
 for (const bounded of [false, true]) {
   const mode = bounded ? 'bounded' : 'whole-file';
+  test(`${mode} JSON Lines decodes complete UTF-8 characters across read boundaries`, async (t) => {
+    const dir = temporary(t);
+    const prefix = '{"id":"';
+    const id = 'a'.repeat(65535 - prefix.length) + '🌲\uFFFD';
+    writeFileSync(join(dir, 'events.jsonl'), JSON.stringify({ id }) + '\r\n');
+    const source = bounded ? jsonFiles(dir, { batchSize: 1 }) : jsonFiles(dir);
+    assert.deepEqual((await source.read()).rows, [{ id }]);
+  });
+
+  for (const ending of ['\n', '']) {
+    const boundary = ending ? 'newline' : 'EOF';
+    test(`${mode} JSON Lines rejects malformed UTF-8 at ${boundary} before checkpointing`, async (t) => {
+      const dir = temporary(t);
+      const checkpoint = join(dir, 'db');
+      const path = join(dir, 'events.jsonl');
+      const first = '{"id":"東京","seq":1}\r\n\n';
+      writeFileSync(
+        path,
+        Buffer.concat([
+          Buffer.from(first + '{"id":"'),
+          Buffer.from([0xff]),
+          Buffer.from('","seq":2}' + ending),
+        ]),
+      );
+      function open() {
+        const p = new Pipeline('accounts', { checkpoint });
+        const input = p.connect('feed', bounded ? jsonFiles(dir, { batchSize: 1 }) : jsonFiles(dir));
+        p.autoCdc('current', input, { keys: ['id'], sequenceBy: (row) => row.seq });
+        return p;
+      }
+      if (bounded) assert.equal((await open().run()).hasMore, true);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(open().run(), /Invalid UTF-8 in events\.jsonl:3/);
+        assert.equal(open().history(1)[0].version, bounded ? 1 : 0);
+        if (bounded) assert.deepEqual(open().read('current'), [{ id: '東京', seq: 1 }]);
+      }
+      writeFileSync(path, first + '{"id":"Oslo","seq":2}' + ending);
+      await open().run({ fullRefresh: bounded });
+      if (bounded) await open().run();
+      assert.deepEqual(open().read('current'), [
+        { id: '東京', seq: 1 },
+        { id: 'Oslo', seq: 2 },
+      ]);
+    });
+  }
+
   test(`${mode} JSON Lines decoders receive exact nested integers and retain other JSON values`, async (t) => {
     const dir = temporary(t);
     const line =

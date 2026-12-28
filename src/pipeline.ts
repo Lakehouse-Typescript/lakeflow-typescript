@@ -322,11 +322,7 @@ export class Pipeline {
   }
 
   /** Consume keyed replacements and acknowledge their cursor with the pipeline checkpoint. */
-  incrementalView<T extends object, C>(
-    name: string,
-    view: IncrementalView<T, C>,
-    options?: TableOptions<T>,
-  ) {
+  incrementalView<T extends object, C>(name: string, view: IncrementalView<T, C>, options?: TableOptions<T>) {
     checkName(view.id);
     return this.add<T, 'incrementalView'>(
       name,
@@ -372,7 +368,7 @@ export class Pipeline {
 
   autoCdc<
     T extends object,
-    S extends Sequence,
+    const S extends Sequence,
     E extends Extract<keyof T, string> = never,
     const M extends 1 | 2 = 1,
   >(name: string, source: Stream<T>, options: ChangeOptions<T, S, E> & { storedAs?: M }) {
@@ -430,7 +426,7 @@ export class Pipeline {
     );
   }
 
-  autoCdcFromSnapshot<T extends object, S extends Sequence, const M extends 1 | 2 = 1>(
+  autoCdcFromSnapshot<T extends object, const S extends Sequence, const M extends 1 | 2 = 1>(
     name: string,
     source: Dataset<T>,
     options: SnapshotOptions<T, S> & { storedAs?: M },
