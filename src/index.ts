@@ -32,3 +32,4 @@ export type { Sequence, ChangeOptions, SnapshotOptions, Versioned } from './cdc.
 export type { Update } from './checkpoint.js';
 export type { TableChange } from './merge.js';
 export type { IncrementalView } from './incremental.js';
+export { fromFlinkChangelog, type FlinkChange, type FlinkChangelogOptions } from './flink.js';

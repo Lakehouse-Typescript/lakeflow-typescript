@@ -1,19 +1,21 @@
-# Lakeflow TypeScript — Streaming tables and materialized views
+# Lakeflow TypeScript
 
-Build data pipelines in Node.js with typed sources, quality checks and SQLite checkpoints. Process new events incrementally and refresh materialized views over the results.
+Build streaming tables and materialized views from typed sources in Node.js. Check each row as it arrives, update running totals and save progress in SQLite so the pipeline can resume.
 
 Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
-Run the [orders pipeline](examples/orders.mts) from this checkout.
+Run the [orders pipeline](examples/orders.mts) from the repository root to see how a new sale affects regional totals.
 
 ```sh
 npm ci
 npm run example
 ```
 
-The first update keeps orders with a positive amount. The second reads one new order worth 300 cents. The [grouped aggregate](docs/pipelines.md#incremental-grouped-totals) updates just the western region’s total.
+The pipeline keeps orders with positive amounts. A new 300-cent sale in the west changes just one [grouped total](docs/pipelines.md#incremental-grouped-totals).
+
+The script prints the totals after the second update. The table shows both updates side by side.
 
 | Region | First update | Second update |
 | --- | ---: | ---: |

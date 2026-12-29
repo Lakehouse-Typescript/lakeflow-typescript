@@ -283,6 +283,46 @@ const customers = pipeline.autoCdcFromSnapshot('customers', snapshot, {
 
 Each extract contains one row per key. Missing keys become deletes. Unchanged keys keep their original start version. A full refresh starts history with the supplied extract.
 
+## Consume a Flink changelog
+
+Use `fromFlinkChangelog` with the values emitted by a Flink table’s
+`toChangelogStream()`. Choose columns that identify one live row, or use
+`keys: []` for a global aggregate. The [runnable example](../examples/flink.mjs)
+publishes a bounded Flink result to RocksDB and reopens both stores for each
+page. With `flink-typescript`, `rocksdb-typescript` and Lakeflow installed,
+run `node examples/flink.mjs` on Linux.
+
+```ts
+import { Pipeline, fromFlinkChangelog } from 'lakeflow-typescript';
+
+const job = new Pipeline('daily', { checkpoint: './daily.sqlite' });
+const totals = job.incrementalView('totals', fromFlinkChangelog({
+  id: 'regional-totals',
+  keys: ['region'],
+  read: (offset) => log.readPage(offset),
+}));
+while ((await job.run()).hasMore) {
+  // Each successful run commits one page and its downstream results.
+}
+console.table(job.read(totals));
+```
+
+The log supplies `{ offset, changes, hasMore }`. Start at `0n` and return the
+stored offset of the first change, followed by a contiguous page of
+`{ kind, row }` values in arrival order. Set `hasMore` for another available
+page. At the end, return the requested offset and an empty array. Lakeflow
+advances by the number of changes, including every retraction. A retry
+requests the last committed position, and a full refresh starts at `0n`.
+Keep each change at a stable position under the same source ID. For continuous
+jobs, publish each Flink checkpoint once and retain the log for replay.
+
+An insert or update-after replaces the whole row. A delete or update-before
+removes its own key, so a key change works even across page boundaries.
+Expectations see the final live image for each key in the page. Keys can
+contain strings, booleans, finite numbers, bigints, dates and SQL nulls.
+Integral numbers and equivalent bigints identify the same group. Use
+`bigint` for integers beyond JavaScript’s safe range.
+
 ## Maintain an Enzyme view
 
 Install the local `enzyme-typescript` archive alongside Lakeflow. Use a Delta

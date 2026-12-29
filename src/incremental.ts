@@ -11,6 +11,8 @@ export interface IncrementalView<T extends object, C> {
   poll(cursor?: C): Awaitable<{
     cursor: C;
     updates: readonly { key: string; rows: readonly T[] }[];
+    /** More result groups are available in a subsequent poll. */
+    hasMore?: boolean;
   }>;
 }
 
@@ -27,7 +29,7 @@ export async function pollView<T extends object, C>(
 ): Promise<PendingChanges> {
   const name = metrics.dataset;
   const position = state.cursors.get(name) as Position<C> | undefined;
-  const { cursor, updates } = await view.poll(position?.cursor);
+  const { cursor, updates, hasMore } = await view.poll(position?.cursor);
   if (cursor === undefined || !Array.isArray(updates)) throw new Error('Invalid view batch for ' + name);
   const batch = new Map<string, readonly T[]>();
   for (const { key, rows } of updates) {
@@ -54,5 +56,6 @@ export async function pollView<T extends object, C>(
     });
   }
   state.cursors.set(name, { cursor: nextCursor, next });
+  if (hasMore) state.hasMore = true;
   return { start, groups, total, written: groups.size };
 }

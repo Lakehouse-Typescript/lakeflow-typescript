@@ -7,6 +7,26 @@ import { temporary } from './temp.mjs';
 
 for (const bounded of [false, true]) {
   const mode = bounded ? 'bounded' : 'whole-file';
+  test(`${mode} JSON Lines snapshots each custom decoder result before reuse`, async (t) => {
+    const dir = temporary(t);
+    writeFileSync(join(dir, 'events.jsonl'), '{"n":1}\n{"n":2}\n{"n":3}');
+    const scratch = { detail: { n: 0 } };
+    const decode = ({ n }) => {
+      scratch.detail.n = n;
+      return scratch;
+    };
+    const source = jsonFiles(dir, bounded ? { batchSize: 2, decode } : decode);
+    const first = await source.read();
+    const second = await source.read(first.cursor);
+    scratch.detail.n = 42;
+    assert.equal(first.rows.length, bounded ? 2 : 3);
+    assert.deepEqual(
+      [...first.rows, ...second.rows],
+      [1, 2, 3].map((n) => ({ detail: { n } })),
+    );
+    assert.deepEqual((await source.read(second.cursor)).rows, []);
+  });
+
   test(`${mode} JSON Lines checks duplicate fields before decoding or advancing CDC`, async (t) => {
     const dir = temporary(t);
     const checkpoint = join(dir, 'accounts.db');

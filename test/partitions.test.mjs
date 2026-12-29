@@ -4,6 +4,41 @@ import { join } from 'node:path';
 import { Pipeline, fromPartitions } from 'lakeflow-typescript';
 import { temporary } from './temp.mjs';
 
+test('partition readers can reuse a batch across keys and checkpoint restarts', async (t) => {
+  const checkpoint = join(temporary(t), 'inventory.sqlite');
+  const batch = [{ detail: { id: 0n }, bytes: new Uint8Array(1) }];
+  const reads = [];
+  const open = () => {
+    const p = new Pipeline('inventory', { checkpoint });
+    p.connect(
+      'items',
+      fromPartitions({
+        id: 'shelves',
+        maxPartitions: 2,
+        list: () => ['1', '2', '3'],
+        read(key) {
+          reads.push(key);
+          batch[0].detail.id = 9007199254740992n + BigInt(key);
+          batch[0].bytes[0] = Number(key);
+          return batch;
+        },
+      }),
+    );
+    return p;
+  };
+  assert.equal((await open().run()).hasMore, true);
+  await open().run();
+  assert.equal((await open().run()).metrics[0].written, 0);
+  assert.deepEqual(reads, ['1', '2', '3']);
+  assert.deepEqual(
+    open().read('items'),
+    [1, 2, 3].map((i) => ({
+      detail: { id: 9007199254740992n + BigInt(i) },
+      bytes: Uint8Array.of(i),
+    })),
+  );
+});
+
 test('immutable partitions survive restarts, reordering, duplicate keys and late arrivals', async (t) => {
   const checkpoint = join(temporary(t), 'sales.sqlite');
   const names = ['b', 'b', 'empty', 'c'];

@@ -35,9 +35,7 @@ function projection(metadata: Metadata) {
 
 function changedSchema(version: bigint, base?: bigint) {
   const range = base === undefined ? `at version ${version}` : `between versions ${base} and ${version}`;
-  return new Error(
-    `Delta schema changed ${range}. Choose initial: 'snapshot' and run a full refresh.`,
-  );
+  return new Error(`Delta schema changed ${range}. Choose initial: 'snapshot' and run a full refresh.`);
 }
 
 // A rename followed by its inverse has identical endpoints. Inspect the

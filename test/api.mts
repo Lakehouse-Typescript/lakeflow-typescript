@@ -5,7 +5,12 @@ import { createTable, openTable, s } from 'delta-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
 import type { RestCatalog, RestTable } from 'iceberg-typescript/rest';
 import { defineSchema, required } from 'iceberg-typescript';
-import { icebergChanges, mergeIceberg, publishIceberg } from 'lakeflow-typescript/iceberg';
+import {
+  icebergChanges,
+  mergeIceberg,
+  publishIceberg,
+  type IcebergCatalogSource,
+} from 'lakeflow-typescript/iceberg';
 
 const p = new Pipeline('types');
 const input = p.connect('events', fromRows([{ id: 1, op: 'upsert', seq: 5 }]));
@@ -116,4 +121,22 @@ async function followCatalog(catalog: RestCatalog) {
   const target = await catalog.loadTable({ ...table, name: 'mirror' });
   const updated: RestTable = await mergeIceberg(target, batch.rows, ['id']);
   return updated;
+}
+
+function followReadOnlyCatalog(rest: RestCatalog) {
+  const catalog: IcebergCatalogSource['catalog'] = {
+    async openTable(id, options) {
+      const reader = await rest.openTable(id, options);
+      return {
+        schema: reader.schema,
+        metadata: reader.metadata,
+        uuid: () => reader.uuid(),
+        currentSnapshot: () => reader.currentSnapshot(),
+        scan: (settings) => reader.scan(settings),
+        scanChanges: (settings) => reader.scanChanges(settings),
+      };
+    },
+  };
+  const table = { namespace: ['sales'], name: 'items' };
+  return icebergChanges({ catalogId: 'shared', catalog, table }, { keys: ['id'] });
 }

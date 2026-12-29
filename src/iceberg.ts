@@ -2,8 +2,8 @@ import { pageSize, positiveSize } from './tables.js';
 import { mergeRows, type TableChange } from './merge.js';
 import { isDeepStrictEqual } from 'node:util';
 import { resolve } from 'node:path';
-import { LocalTable, type Rows } from 'iceberg-typescript/table';
-import type { RestCatalog, RestTable, TableIdentifier } from 'iceberg-typescript/rest';
+import { LocalTable, type ColumnScanOptions, type IcebergTable, type Rows } from 'iceberg-typescript/table';
+import type { RestTable, TableIdentifier } from 'iceberg-typescript/rest';
 import { changeFeed, type ChangeRow } from './feed.js';
 import { validateCdc } from './cdc.js';
 import type { Connector } from './connect.js';
@@ -23,10 +23,22 @@ interface IcebergCursor {
   nameMapping?: string | null;
 }
 
+/** Read a pinned table through catalogs that carry their own copy of the Iceberg SDK. */
+export interface IcebergChangeReader extends Pick<IcebergTable, 'uuid' | 'currentSnapshot' | 'scanChanges'> {
+  readonly metadata: Pick<IcebergTable['metadata'], 'format-version' | 'properties' | 'snapshots'>;
+  readonly schema: Pick<IcebergTable['schema'], 'schema-id' | 'fields'>;
+  scan(options: ColumnScanOptions): AsyncIterable<Record<string, unknown>>;
+}
+
 export interface IcebergCatalogSource {
   /** Stable, non-secret identifier for the catalog and warehouse in this checkpoint. */
   catalogId: string;
-  catalog: Pick<RestCatalog, 'openTable'>;
+  catalog: {
+    openTable(
+      table: TableIdentifier,
+      options?: { signal?: AbortSignal | undefined },
+    ): Promise<IcebergChangeReader>;
+  };
   table: TableIdentifier;
 }
 

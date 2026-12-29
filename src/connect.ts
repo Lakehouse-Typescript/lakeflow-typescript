@@ -82,9 +82,11 @@ export function fromPartitions<T extends object>(
           if (seen.has(key)) continue;
           // Look ahead just far enough to distinguish another partition from repeated keys.
           if (opened === limit) return { rows, cursor: [...seen], hasMore: true };
-          const batch = await options.read(key);
+          const result = options.read(key);
+          const batch = Array.isArray(result) ? result : await result;
           if (!Array.isArray(batch)) throw new TypeError('Expected an array of partition rows');
-          for (const row of batch) rows.push(row);
+          // A reader may refill the same nested objects when we request the next key.
+          for (const row of structuredClone(batch)) rows.push(row);
           seen.add(key);
           opened++;
         }
@@ -187,11 +189,11 @@ export function jsonFiles<T extends object = Record<string, unknown>>(
 ): Connector<T, FileCursor>;
 export function jsonFiles<T extends object>(
   directory: string,
-  options: JsonFileOptions<T> | ((value: unknown) => T) = (value) => value as T,
+  options?: JsonFileOptions<T> | ((value: unknown) => T),
 ): Connector<T, FileCursor> {
   const root = resolve(directory);
-  const decode = typeof options === 'function' ? options : (options.decode ?? ((value) => value as T));
-  const limit = typeof options === 'function' ? Infinity : positiveSize(options.batchSize);
+  const decode = typeof options === 'function' ? options : options?.decode;
+  const limit = typeof options === 'object' ? positiveSize(options.batchSize) : Infinity;
   return {
     id: 'jsonFiles:' + root,
     async read(cursor = []) {
@@ -215,7 +217,8 @@ export function jsonFiles<T extends object>(
           const text = bytes.toString('utf8');
           if (!text.trim()) continue;
           try {
-            const row = decode(parseRecord(text));
+            const value = parseRecord(text);
+            const row = decode ? structuredClone(decode(value)) : (value as T);
             if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Expected a record');
             rows.push(row);
           } catch (cause) {

@@ -98,6 +98,8 @@ console.log(job.read(orders).map(row => row.cents)); // [250, 120]
 
 Pass `{ checkpoint: 'sales.sqlite' }` to the pipeline constructor to resume across processes. The [partition guide](docs/pipelines.md#immutable-partitions) covers batch sizes, empty files and retries.
 
+Readers can reuse a buffer between calls. Lakeflow snapshots each batch returned by `read(key)` and each row returned by a custom `jsonFiles` decoder. Return structured-cloneable values and keep each row in a single partition distinct until the batch is ready.
+
 The [Parquet replay example](examples/partition-replay.mjs) interrupts delivery after Iceberg commits, then reopens the checkpoint and retries. A merge by order ID keeps one copy of each order. Run it in a project with local builds of `lakeflow-typescript`, `opendal-typescript`, `parquet-typescript`, `daft-typescript`, `iceberg-typescript` and `iceberg-sql` installed.
 
 ```sh

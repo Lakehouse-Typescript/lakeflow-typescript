@@ -1,13 +1,22 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Pipeline } from './pipeline.js';
 
-const help = `lakeflow plan <module>
-lakeflow run <module> [--full-refresh]
-lakeflow read <module> <dataset>
-lakeflow history <module> [limit]
+const help = `Usage: lakeflow <command> [arguments]
+
+  lakeflow plan <module>
+  lakeflow run <module> [--full-refresh]
+  lakeflow read <module> <dataset>
+  lakeflow history <module> [limit]
+
+  -h, --help  Show this help
+  --version   Print the package version
+
+Example:
+  lakeflow plan ./examples/files.mjs
 
 Use a module with a default Pipeline export and a checkpoint path for persistent runs.`;
 
@@ -25,10 +34,13 @@ async function printTable(pipeline: Pipeline, name: string) {
 
 async function main([command, specifier, arg, ...extra]: string[]) {
   if (!command || command === '--help' || command === '-h') return console.log(help);
+  if (command === '--version' && specifier === undefined)
+    return console.log(createRequire(import.meta.url)('../package.json').version);
+  if (!['plan', 'run', 'history', 'read'].includes(command))
+    throw new Error(`lakeflow: Unknown command '${command}'. Run lakeflow --help for usage.`);
   if (
     !specifier ||
     extra.length ||
-    !['plan', 'run', 'history', 'read'].includes(command) ||
     (command === 'plan' && arg !== undefined) ||
     (command === 'run' && arg !== undefined && arg !== '--full-refresh') ||
     (command === 'read' && !arg)

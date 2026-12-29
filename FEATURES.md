@@ -8,6 +8,7 @@
 | Aggregation | `aggregate`, [`aggregateByKey`](docs/pipelines.md#incremental-grouped-totals) | Running totals across a stream or by key, with durable positions and updates to affected groups |
 | Batch | `materializedView`, `temporaryView` | Full-input refresh, typed multi-input callbacks, update-scoped intermediates |
 | Incremental SQL | [`incrementalView`](docs/pipelines.md#maintain-an-enzyme-view) | Apply changed result groups and commit an Enzyme cursor with downstream updates |
+| Flink | [`fromFlinkChangelog`](docs/pipelines.md#consume-a-flink-changelog) | Apply ordered updates and retractions from a replayable log, with one checkpoint for the offset and downstream tables |
 | Quality | `expect` | Warn, drop, or fail with counts per rule and dataset |
 | Change data capture | `autoCdc`, `autoCdcFromSnapshot` | Current state, version history, deletes, composite keys, late feed events, snapshot comparison |
 | Recovery | `run`, `read`, `scan`, `history` | In-memory state or [durable SQLite staging](docs/pipelines.md#stage-large-commits-and-snapshot-bootstraps), range scans, atomic commits, concurrent writer detection, full refresh |
