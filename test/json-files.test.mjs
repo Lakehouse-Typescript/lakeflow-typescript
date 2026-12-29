@@ -7,6 +7,50 @@ import { temporary } from './temp.mjs';
 
 for (const bounded of [false, true]) {
   const mode = bounded ? 'bounded' : 'whole-file';
+  test(`${mode} JSON Lines checks duplicate fields before decoding or advancing CDC`, async (t) => {
+    const dir = temporary(t);
+    const checkpoint = join(dir, 'accounts.db');
+    const first = { id: 1, seq: 1, city: 'Oslo' };
+    const file = join(dir, 'updates.jsonl');
+    const seen = [];
+    const decode = (row) => {
+      seen.push(row);
+      return row;
+    };
+    function open() {
+      const pipeline = new Pipeline('orders', { checkpoint });
+      const feed = pipeline.connect('feed', jsonFiles(dir, bounded ? { batchSize: 1, decode } : decode));
+      pipeline.autoCdc('current', feed, { keys: ['id'], sequenceBy: (r) => r.seq });
+      return pipeline;
+    }
+    writeFileSync(join(dir, 'first.ndjson'), JSON.stringify(first));
+    await open().run();
+    for (const invalid of [
+      '{"id":9007199254740993,"\\u0069d":1,"seq":2}',
+      '{"id":1,"seq":2,"addresses":[{"city":"Oslo","city":"Paris"}]}',
+      '{"id":1,"seq":2,"a\\"b":true,"a\\u0022b":false}',
+    ]) {
+      writeFileSync(file, '\r\n' + invalid);
+      await assert.rejects(open().run(), /Duplicate JSON field.*updates\.jsonl:2/);
+      assert.deepEqual(seen, [first]);
+      assert.deepEqual(open().read('current'), [first]);
+      assert.equal(open().history(1)[0].version, 1);
+    }
+    const fixed = {
+      id: 1,
+      seq: 2,
+      city: 'Paris',
+      addresses: [{ city: 'Oslo' }, { city: 'Paris' }],
+      'a:b': 'a:\\"b, { "id": 1 }',
+      ['__proto__']: { id: 0 },
+    };
+    writeFileSync(file, JSON.stringify(fixed));
+    await open().run();
+    await open().run();
+    assert.deepEqual(seen, [first, fixed]);
+    assert.deepEqual(open().read('current'), [fixed]);
+  });
+
   test(`${mode} JSON Lines decodes complete UTF-8 characters across read boundaries`, async (t) => {
     const dir = temporary(t);
     const prefix = '{"id":"';

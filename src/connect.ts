@@ -144,9 +144,33 @@ function exactInteger(_key: string, value: unknown, context?: { source?: string 
   return token && /^-?\d+$/.test(token) ? BigInt(token) : value;
 }
 
+class DuplicateFieldError extends SyntaxError {}
+
 function parseRecord(text: string): unknown {
   // Only plain integers with at least 16 digits can need the original token.
-  return /\d{16}/.test(text) ? JSON.parse(text, exactInteger) : JSON.parse(text);
+  const value: unknown = /\d{16}/.test(text) ? JSON.parse(text, exactInteger) : JSON.parse(text);
+  if (!text.includes(',')) return value;
+
+  // Valid JSON has one unquoted colon per field. JSON.parse collapses duplicate
+  // names (including escaped spellings), so the decoded tree would have fewer.
+  let fields = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') fields++;
+  }
+  if (fields < 2) return value;
+  const pending = [value];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== 'object') continue;
+    const children = Array.isArray(node) ? node : Object.values(node);
+    if (!Array.isArray(node)) fields -= children.length;
+    for (const child of children) if (child && typeof child === 'object') pending.push(child);
+  }
+  if (fields) throw new DuplicateFieldError('Duplicate JSON field');
+  return value;
 }
 
 /**
@@ -195,7 +219,8 @@ export function jsonFiles<T extends object>(
             if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Expected a record');
             rows.push(row);
           } catch (cause) {
-            throw new Error(`Invalid record in ${name}:${line}`, { cause });
+            const reason = cause instanceof DuplicateFieldError ? cause.message : 'Invalid record';
+            throw new Error(`${reason} in ${name}:${line}`, { cause });
           }
           if (rows.length === limit) {
             if (offset < size)

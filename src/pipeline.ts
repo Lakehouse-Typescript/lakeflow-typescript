@@ -80,6 +80,17 @@ interface Node {
   evaluate: (state: State, metrics: Metrics) => Awaitable<readonly object[] | PendingChanges | undefined>;
 }
 
+// Methods on a settings object can read declared fields through `this`.
+// Class methods keep their original receiver so private fields remain accessible.
+function callbackReceiver(options: object, settings: object): object {
+  const prototype = Object.getPrototypeOf(options);
+  if (prototype !== Object.prototype && prototype !== null) return options;
+  return Object.create(prototype, {
+    ...Object.getOwnPropertyDescriptors(options),
+    ...Object.getOwnPropertyDescriptors(settings),
+  });
+}
+
 export class Pipeline {
   readonly name: string;
   private readonly store: Checkpoint;
@@ -373,8 +384,28 @@ export class Pipeline {
     const M extends 1 | 2 = 1,
   >(name: string, source: Stream<T>, options: ChangeOptions<T, S, E> & { storedAs?: M }) {
     this.assertStream(source);
-    const { keys, except, storedAs = 1, ignoreNullUpdates } = options;
+    // Keep evaluation and the checkpoint definition on the same declared keys and rules.
+    const {
+      keys: inputKeys,
+      except: excluded,
+      storedAs = 1,
+      ignoreNullUpdates,
+      sequenceBy,
+      applyAsDeletes,
+    } = options;
+    const keys = Object.freeze([...inputKeys]);
+    const except = excluded && Object.freeze([...excluded]);
     validateCdc(keys, storedAs, except);
+    const settings = { keys, except, storedAs, ignoreNullUpdates };
+    const receiver = callbackReceiver(options, settings);
+    const declared: ChangeOptions<T, S, E> = {
+      keys,
+      storedAs,
+      sequenceBy: sequenceBy.bind(receiver),
+      ...(applyAsDeletes && { applyAsDeletes: applyAsDeletes.bind(receiver) }),
+      ...(except && { except }),
+      ...(ignoreNullUpdates !== undefined && { ignoreNullUpdates }),
+    };
     type Row = M extends 2 ? Versioned<Omit<T, E>, S> : Omit<T, E>;
     return this.add<Row, 'autoCdc'>(
       name,
@@ -391,7 +422,7 @@ export class Pipeline {
           let position = previous;
           for (let start = offset; start < length; start += pageSize) {
             const rows = state.tables.slice(source.name, start, Math.min(length, start + pageSize)) as T[];
-            const result = changes(rows, options, position, total, (keys) => {
+            const result = changes(rows, declared, position, total, (keys) => {
               const wanted = [...keys];
               const prior = offset ? state.tables.keyed.history(name, wanted) : new Map<string, KeyHistory>();
               for (const key of wanted) {
@@ -413,7 +444,7 @@ export class Pipeline {
         }
         const { cursor, batch } = changes(
           state.tables.slice(source.name, offset) as T[],
-          options,
+          declared,
           previous,
           state.tables.lengths.get(name) ?? 0,
           (keys) => state.tables.keyed.history(name, keys),
@@ -422,7 +453,7 @@ export class Pipeline {
         return batch;
       },
       {},
-      { keys, except, storedAs, ignoreNullUpdates },
+      settings,
     );
   }
 
@@ -431,8 +462,11 @@ export class Pipeline {
     source: Dataset<T>,
     options: SnapshotOptions<T, S> & { storedAs?: M },
   ) {
-    const { keys, storedAs = 1 } = options;
+    const keys = Object.freeze([...options.keys]);
+    const { storedAs = 1 } = options;
     validateCdc(keys, storedAs);
+    const settings = { keys, storedAs };
+    const version = options.version.bind(callbackReceiver(options, settings));
     type Row = M extends 2 ? Versioned<T, S> : T;
     return this.add<Row, 'autoCdcFromSnapshot'>(
       name,
@@ -442,7 +476,7 @@ export class Pipeline {
         const result = snapshot(
           state.tables.slice(source.name),
           keys,
-          options.version(),
+          version(),
           storedAs,
           state.cursors.get(name) as Snapshot | undefined,
         );
@@ -450,7 +484,7 @@ export class Pipeline {
         return result.output;
       },
       {},
-      { keys, storedAs },
+      settings,
     );
   }
 

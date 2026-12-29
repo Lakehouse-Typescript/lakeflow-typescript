@@ -7,7 +7,12 @@ export type { ChangeRow } from './feed.js';
 interface DeltaSource {
   id: string;
   version: bigint;
-  fingerprint?(first: bigint, last: bigint): Promise<string>;
+  fingerprint?(
+    first: bigint,
+    last: bigint,
+    keyed?: { keys: readonly string[]; base: bigint },
+  ): Promise<string>;
+  sameProjection?(version: bigint): Promise<boolean>;
   snapshot?(version: bigint): AsyncIterable<ChangeRow>;
   changes(first: bigint, last: bigint): AsyncIterable<ChangeRow>;
 }
@@ -58,7 +63,12 @@ export function deltaFeed(
     const first = cursor && cursor.version >= start ? cursor.version + 1n : start;
     const bootstrap = !cursor && initial === 'snapshot';
     let last = !bootstrap && limit && first + limit - 1n < table.version ? first + limit - 1n : table.version;
-    if (pending?.tableId === tableId && pending.version >= first && pending.version < last)
+    if (
+      pending?.tableId === tableId &&
+      pending.version >= first &&
+      pending.version < last &&
+      (!bootstrap || !table.sameProjection || (await table.sameProjection(pending.version)))
+    )
       last = pending.version;
     const next: DeltaCursor = { tableId, version: last };
     if (table.fingerprint) {
@@ -77,7 +87,13 @@ export function deltaFeed(
       }
       // The serialized endpoint is also the identity of a staged SQLite range.
       next.verifiedFrom ??= bootstrap || first > last ? last : first;
-      next.fingerprint ??= await table.fingerprint(next.verifiedFrom, last);
+      // Before a future start version there are no published images to reconcile.
+      const base = cursor && cursor.version >= start ? cursor.version : next.verifiedFrom;
+      next.fingerprint ??= await table.fingerprint(
+        next.verifiedFrom,
+        last,
+        keys && last >= start ? { keys, base } : undefined,
+      );
     }
     async function* rows() {
       if (bootstrap) {

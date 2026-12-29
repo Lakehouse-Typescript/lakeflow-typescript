@@ -72,6 +72,8 @@ node dist/cli.js history examples/files.mjs 2
 
 The gold table contains two orders totaling 400 cents. Run `node examples/watch.mjs` to process arriving files until Ctrl+C. Place each complete file in the inbox under a unique name. Use `run examples/files.mjs --full-refresh` to rebuild tables from the files currently present.
 
+Give each field in a JSON object a unique name. For example, `"id"` and `"\u0069d"` decode to the same name. Lakeflow reports the file and line for a duplicate and keeps the last successful checkpoint. After correcting a partially processed file, use `--full-refresh` to replay it.
+
 An installed package provides the `lakeflow` command in place of `node dist/cli.js`. Each command loads a trusted ESM module that default-exports a Pipeline. Use a checkpoint for runs across processes. CLI output represents bigint values as decimal strings.
 
 ## Checkpoint immutable partitions

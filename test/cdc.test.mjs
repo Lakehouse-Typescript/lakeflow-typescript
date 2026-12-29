@@ -11,6 +11,91 @@ const options = {
   except: ['op', 'seq'],
 };
 
+for (const sqlite of [false, true]) {
+  test(`CDC owns its declared options across updates, sqlite=${sqlite}`, async (t) => {
+    const settings = sqlite ? { checkpoint: join(temporary(t), 'cdc.db') } : {};
+    const feed = [{ id: 1, customer: 9, seq: 1, city: 'Lima' }];
+    let version = 1;
+    const open = () => {
+      const p = new Pipeline('owned', settings);
+      const source = p.connect('feed', fromRows(feed));
+      // Stage large updates in SQLite before the CDC step.
+      if (sqlite)
+        p.aggregateByKey('counts', source, ['id'], { n: 0 }, (a) => ({ n: a.n + 1 }), { batchSize: 50 });
+      const config = { ...options, keys: ['id'], except: ['op', 'seq'], ignoreNullUpdates: true };
+      const snapshot = { keys: ['id'], version: () => version, storedAs: 2 };
+      const current = p.autoCdc('current', source, config);
+      p.autoCdcFromSnapshot('history', current, snapshot);
+      return { p, config, snapshot };
+    };
+    const { p, config, snapshot } = open();
+    await p.run();
+    config.keys[0] = snapshot.keys[0] = 'customer';
+    config.except.splice(0, 2, 'city');
+    config.keys = ['customer'];
+    config.sequenceBy = () => 1;
+    config.applyAsDeletes = () => true;
+    config.storedAs = 2;
+    config.ignoreNullUpdates = false;
+    snapshot.version = () => 1;
+    version++;
+    const count = sqlite ? 1025 : 1;
+    for (let seq = 2; seq <= count + 1; seq++) feed.push({ id: 1, customer: 10, seq, city: null });
+    await p.run();
+    const check = (pipeline) => {
+      assert.deepEqual(pipeline.read('current'), [{ id: 1, customer: 10, city: 'Lima' }]);
+      assert.deepEqual(pipeline.read('history'), [
+        { id: 1, customer: 9, city: 'Lima', __START_AT: 1, __END_AT: 2 },
+        { id: 1, customer: 10, city: 'Lima', __START_AT: 2, __END_AT: null },
+      ]);
+    };
+    check(p);
+    if (sqlite) {
+      const resumed = open().p;
+      await resumed.run();
+      check(resumed);
+    }
+  });
+}
+
+test('reassigning CDC keys after declaration keeps a single current row per original key', async () => {
+  const p = new Pipeline('orders');
+  const feed = [{ id: 1, customer: 9, seq: 1 }];
+  const config = { ...options };
+  p.autoCdc('current', p.connect('feed', fromRows(feed)), config);
+  await p.run();
+  config.keys = ['customer'];
+  feed.push({ id: 1, customer: 10, seq: 2 });
+  await p.run();
+  assert.deepEqual(p.read('current'), [{ id: 1, customer: 10 }]);
+});
+
+test('CDC methods read the declared fields while class callbacks keep their private state', async () => {
+  const feed = [{ id: 1, seq: 1, cents: 10 }];
+  const p = new Pipeline('method-options');
+  const config = {
+    keys: ['id'],
+    except: ['seq'],
+    sequenceBy(row) {
+      return row[this.except[0]];
+    },
+  };
+  class Versions {
+    keys = ['id'];
+    #version = 0;
+    version() {
+      return ++this.#version;
+    }
+  }
+  const current = p.autoCdc('current', p.connect('source', fromRows(feed)), config);
+  p.autoCdcFromSnapshot('snapshot', current, new Versions());
+  await p.run();
+  config.except[0] = 'cents';
+  feed.push({ id: 1, seq: 2, cents: 0 });
+  await p.run();
+  assert.deepEqual(p.read('snapshot'), [{ id: 1, cents: 0 }]);
+});
+
 test('out-of-order changes split closed SCD2 intervals and preserve SCD1 deletes after restart', async (t) => {
   const checkpoint = join(temporary(t), 'db');
   const feed = [

@@ -242,6 +242,10 @@ console.log(pipeline.read(history));
 
 The two versions are Lima on `[1, 5)` and Quito on `[5, 6)`. An active row has `__END_AT: null`. The engine indexes events by key and replays changed keys in sequence order. A delete closes the current version. A later insert starts a fresh row.
 
+`autoCdc` and `autoCdcFromSnapshot` capture their keys, rules and callbacks when you declare the table.
+You can reuse the options object for another table. The original callbacks run on each update, so a
+snapshot version callback can read the latest version from your source.
+
 By default, an upsert preserves omitted top-level fields and replaces each supplied field in full.
 Set `ignoreNullUpdates: true` to merge plain nested records field by field and keep existing values
 where the update omits a field or supplies `null` or `undefined`. For example, applying
