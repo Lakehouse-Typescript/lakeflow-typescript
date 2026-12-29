@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { keyOf } from './cdc.js';
-import type { Connector } from './connect.js';
+import type { VersionedConnector } from './connect.js';
 
 export interface ChangeRow extends Record<string, unknown> {
   readonly _change_type: 'insert' | 'delete' | 'update_preimage' | 'update_postimage';
@@ -78,10 +78,12 @@ async function* logical(feed: Feed<unknown>) {
 
 export function changeFeed<T extends ChangeRow, C>(
   id: string,
+  snapshot: (cursor: C) => string,
   openChanges: (cursor: C | undefined, pendingEnd?: C) => Promise<Feed<C>>,
-): Connector<T, C> {
+): VersionedConnector<T, C> {
   return {
     id,
+    snapshot,
     openChanges,
     async read(cursor) {
       const feed = await openChanges(cursor);

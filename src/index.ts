@@ -17,6 +17,7 @@ export {
   jsonFiles,
   type Batch,
   type Connector,
+  type VersionedConnector,
   type Awaitable,
 } from './connect.js';
 export { expect, type Action, type Expectation, type Metrics } from './quality.js';
@@ -33,3 +34,4 @@ export type { Update } from './checkpoint.js';
 export type { TableChange } from './merge.js';
 export type { IncrementalView } from './incremental.js';
 export { fromFlinkChangelog, type FlinkChange, type FlinkChangelogOptions } from './flink.js';
+export type { PublicationWriter } from './publish.js';

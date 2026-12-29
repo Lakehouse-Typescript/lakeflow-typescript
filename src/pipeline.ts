@@ -1,3 +1,4 @@
+import { publicationId, publishRows, type PublicationWriter } from './publish.js';
 import { randomUUID } from 'node:crypto';
 import {
   changes,
@@ -95,6 +96,7 @@ export class Pipeline {
   readonly name: string;
   private readonly store: Checkpoint;
   private readonly revision: string;
+  private readonly identities = new Map<string, (cursor: unknown) => string>();
   private readonly nodes = new Map<string, Node>();
   private readonly flowNames = new Set<string>();
   private running = false;
@@ -146,7 +148,7 @@ export class Pipeline {
 
   connect<T extends object, C>(name: string, connector: Connector<T, C>, options?: TableOptions<T>) {
     checkName(connector.id);
-    return this.add(
+    const source = this.add(
       name,
       'source',
       [],
@@ -185,6 +187,18 @@ export class Pipeline {
       options,
       { connector: connector.id },
     );
+    const identify = connector.snapshot?.bind(connector);
+    if (identify) this.identities.set(name, (cursor) => identify(cursor as C));
+    return source;
+  }
+
+  /** The exact version of the connected source in the last successful update. */
+  snapshot(source: Dataset<object, 'source'>): string {
+    const state = this.streamState(source);
+    const identify = this.identities.get(source.name);
+    if (!identify || !state.cursors.has(source.name))
+      throw new Error('Expected a versioned source with a committed cursor');
+    return identify(state.cursors.get(source.name));
   }
 
   createStreamingTable<T extends object>(name: string, options?: TableOptions<T>) {
@@ -597,6 +611,46 @@ export class Pipeline {
     }
   }
 
+  private streamState(source: Stream<object>) {
+    this.assertStream(source);
+    const state = this.store.load();
+    state.tables.size(source.name);
+    const upstream = new Set([this.node(source)]);
+    for (const node of upstream) {
+      for (const dependency of node.dependencies) upstream.add(this.nodes.get(dependency)!);
+    }
+    this.checkPlan(this.buildPlan(upstream), state, 'deliver');
+    return state;
+  }
+
+  /** Pass the stream generation as the source when opening a lakecheckpoints writer. */
+  publicationSource(source: Stream<object>): string {
+    return publicationId(this.name, source.name, this.streamState(source));
+  }
+
+  /** Resume a durable multi-destination publication using the writer's single progress ledger. */
+  async publish<T extends object, D>(
+    source: Stream<T>,
+    writer: PublicationWriter<D>,
+    write: (rows: readonly T[], delivery: D) => string | PromiseLike<string>,
+    options: BatchOptions = {},
+  ): Promise<number> {
+    if (this.running) throw new Error('Pipeline already running');
+    this.running = true;
+    try {
+      return await publishRows(
+        this.name,
+        source.name,
+        this.streamState(source),
+        writer,
+        write,
+        positiveSize(options.batchSize ?? pageSize),
+      );
+    } finally {
+      this.running = false;
+    }
+  }
+
   /** Deliver committed stream rows at least once. Acknowledge only after the destination succeeds. */
   async deliver<T extends object>(
     name: string,
@@ -606,16 +660,10 @@ export class Pipeline {
   ): Promise<number> {
     if (this.running) throw new Error('Pipeline already running');
     checkName(name);
-    this.assertStream(source);
     this.running = true;
     try {
-      const state = this.store.load();
+      const state = this.streamState(source);
       const length = state.tables.size(source.name);
-      const upstream = new Set([this.node(source)]);
-      for (const node of upstream) {
-        for (const dependency of node.dependencies) upstream.add(this.nodes.get(dependency)!);
-      }
-      this.checkPlan(this.buildPlan(upstream), state, 'deliver');
       const size = positiveSize(options.batchSize ?? Number.MAX_SAFE_INTEGER);
       const sink = JSON.stringify([source.name, name]);
       const offset = this.store.position(sink);

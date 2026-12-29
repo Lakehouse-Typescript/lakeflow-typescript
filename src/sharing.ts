@@ -1,5 +1,5 @@
 import { deltaFeed, type ChangeRow, type DeltaChangeOptions, type DeltaCursor } from './delta-feed.js';
-import type { Connector } from './connect.js';
+import type { VersionedConnector } from './connect.js';
 
 export type { ChangeRow } from './delta-feed.js';
 
@@ -34,7 +34,7 @@ export function sharedDeltaChanges(
   client: SharedDeltaClient,
   { share, schema, name }: SharedTableName,
   { signal, maxFiles, ...options }: SharedDeltaOptions,
-): Connector<ChangeRow, DeltaCursor> {
+): VersionedConnector<ChangeRow, DeltaCursor> {
   const table = { share, schema, name };
   if (maxFiles !== undefined && (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > 2_147_483_647))
     throw new RangeError('Use a positive 32-bit integer for maxFiles');

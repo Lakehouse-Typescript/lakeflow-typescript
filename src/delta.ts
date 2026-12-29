@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { openTable, type ChangeRow, type DeltaTable, type DeltaType, type Metadata } from 'delta-typescript';
 import { mergeRows, type TableChange } from './merge.js';
 import { deltaFeed, type DeltaChangeOptions, type DeltaCursor } from './delta-feed.js';
-import type { Connector } from './connect.js';
+import type { VersionedConnector } from './connect.js';
 
 export type { DeltaChangeOptions } from './delta-feed.js';
 
@@ -104,6 +104,9 @@ async function snapshotFingerprint(
     ]);
   });
   for (const file of files.sort()) hash.update(file);
+  // A consumer can reach this exact snapshot via different commit windows.
+  // Keep the endpoint proof separate from the full range used to validate retries.
+  const endpoint = hash.copy();
   // Two histories can end at the same live files after a rewrite or deletion.
   // Bind the change images to every log entry in the most recent batch.
   if (first < 0n || first > table.version) throw new Error('Invalid Delta range. Use a full refresh.');
@@ -111,20 +114,22 @@ async function snapshotFingerprint(
     const log = join(location, '_delta_log', String(version).padStart(20, '0') + '.json');
     try {
       const intermediate = keyed && version > keyed.base.version && version < table.version;
-      hash.update(await commitDigest(log, version, intermediate ? expected : undefined));
+      const digest = await commitDigest(log, version, intermediate ? expected : undefined);
+      hash.update(digest);
+      if (version === table.version) endpoint.update(digest);
     } catch (cause) {
       if (!(cause instanceof Error && 'code' in cause)) throw cause;
       throw new Error(`Restore Delta commit ${version} or use a full refresh.`, { cause });
     }
   }
-  return hash.digest('hex');
+  return { fingerprint: hash.digest('hex'), endpoint: endpoint.digest('hex') };
 }
 
 /** Use { keys } for one logical change per key per commit, or a starting version for the raw postimage feed. */
 export function deltaChanges(
   directory: string,
   options: bigint | DeltaChangeOptions = 0n,
-): Connector<ChangeRow, DeltaCursor> {
+): VersionedConnector<ChangeRow, DeltaCursor> {
   const location = resolve(directory);
   return deltaFeed(
     `deltaChanges:${location}`,

@@ -20,8 +20,15 @@ export interface Batch<T extends object, Cursor> {
 export interface Connector<T extends object, Cursor> {
   id: string;
   read(cursor: Cursor | undefined): Awaitable<Batch<T, Cursor>>;
+  /** Identify the immutable source version represented by a committed cursor. */
+  snapshot?(cursor: Cursor): string;
   /** The pipeline can stage raw commit images on disk when using a SQLite checkpoint. */
   openChanges?(cursor: Cursor | undefined, pendingEnd?: Cursor): Promise<Feed<Cursor>>;
+}
+
+/** A stable source version shared by pipeline consumers and directly read batches. */
+export interface VersionedConnector<T extends object, Cursor> extends Connector<T, Cursor> {
+  snapshot(cursor: Cursor): string;
 }
 
 export function fromRows<T extends object>(

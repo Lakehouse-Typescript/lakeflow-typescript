@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pageSize, positiveSize } from './tables.js';
 import { mergeRows, type TableChange } from './merge.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -6,7 +7,7 @@ import { LocalTable, type ColumnScanOptions, type IcebergTable, type Rows } from
 import type { RestTable, TableIdentifier } from 'iceberg-typescript/rest';
 import { changeFeed, type ChangeRow } from './feed.js';
 import { validateCdc } from './cdc.js';
-import type { Connector } from './connect.js';
+import type { VersionedConnector } from './connect.js';
 
 export interface IcebergChange extends Record<string, unknown> {
   _change_type: 'insert' | 'update_postimage' | 'delete';
@@ -74,7 +75,7 @@ function icebergSource(source: string | IcebergCatalogSource, signal?: AbortSign
 export function icebergChanges(
   source: string | IcebergCatalogSource,
   options: IcebergChangeOptions,
-): Connector<IcebergChange, IcebergCursor> {
+): VersionedConnector<IcebergChange, IcebergCursor> {
   const { signal } = options;
   const { location, open } = icebergSource(source, signal);
   const keys = [...options.keys];
@@ -85,6 +86,14 @@ export function icebergChanges(
   const batchSize = positiveSize(options.batchSize ?? pageSize);
   return changeFeed<IcebergChange, IcebergCursor>(
     JSON.stringify(['icebergChanges', location, keys, initial]),
+    ({ tableId, snapshotId, schemaId, nameMapping }) => {
+      if (schemaId === undefined || nameMapping === undefined)
+        throw new Error('Run the feed to initialize snapshot identity');
+      const projection = createHash('sha256')
+        .update(JSON.stringify([schemaId, nameMapping]))
+        .digest('hex');
+      return JSON.stringify(['iceberg', tableId, snapshotId?.toString() ?? null, projection]);
+    },
     async (cursor, pending) => {
       signal?.throwIfAborted();
       const table = await open();

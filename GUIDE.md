@@ -7,6 +7,8 @@
 - [Declare a pipeline](#declare-a-pipeline)
 - [Run from the command line](#run-from-the-command-line)
 - [Checkpoint immutable partitions](#checkpoint-immutable-partitions)
+- [Share a source snapshot with search](docs/pipelines.md#share-a-source-snapshot-with-search)
+- [Publish with destination receipts](docs/pipelines.md#publish-with-destination-receipts)
 - [Process larger streams](#process-larger-streams)
 - [Execution model](#execution-model)
 - [Guides](#guides)

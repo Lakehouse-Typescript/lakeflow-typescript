@@ -527,3 +527,68 @@ For Iceberg input, use `Array.fromAsync((await LocalTable.open('./input')).scan(
 ## Job execution
 
 `runJob(tasks, { concurrency: 4 })` runs independent tasks concurrently. Each callback receives `attempt` and an `upstream` map of direct dependency results. `retries` counts extra attempts, and `retryDelayMs` controls the wait between attempts. The default `allSucceeded` condition requires all dependencies to succeed. Use `anyFailed` for recovery tasks and `allDone` for cleanup. Inspect the returned job status and task results for outcomes, errors and attempt counts.
+
+## Share a source snapshot with search
+
+Use the connector's snapshot token to keep a search page aligned with a completed pipeline update. The same token follows a Delta version or Iceberg snapshot through a direct read, a bounded replay and a SQLite restart. Delta includes the table ID, active file metadata and endpoint log digest. Iceberg includes the table UUID, snapshot ID, schema ID and name mapping. Delta Sharing uses the registration ID and version.
+
+```ts
+import { Pipeline } from 'lakeflow'
+import { icebergChanges } from 'lakeflow/iceberg'
+import { sync } from 'lakesearch'
+
+const input = icebergChanges('./stations', { keys: ['id'], initial: 'snapshot' })
+const pipeline = new Pipeline('map', { checkpoint: 'map.db' })
+const changes = pipeline.connect('changes', input)
+await pipeline.run()
+const index = await sync({
+  source: input,
+  checkpoint: 'search.db',
+  text: row => String(row.name),
+  vector: row => embed(String(row.name)),
+})
+const page = index.search({ text: 'Berlin' }, { snapshot: pipeline.snapshot(changes) })
+```
+
+Supply your embedding function as `embed`. If the table advances between reads, bring the older consumer forward and query again with matching versions. Keep the same source and projection for both readers. The token identifies the source data. Application filters, transforms and models have their own revisions.
+
+## Publish with destination receipts
+
+Use `publish` with a dedicated lakecheckpoints writer to deliver a committed stream to several destinations. The writer owns the offsets and stores a pending range before delivery. A retry finishes that range using its original boundaries, even when new rows arrive or the batch size changes.
+
+```ts
+import { Pipeline, fromRows } from 'lakeflow'
+import { openWriter, publishFile, publishSqlite } from 'lakecheckpoints'
+import { SqliteStore } from 'lakecheckpoints/sqlite'
+import { DatabaseSync } from 'node:sqlite'
+
+const pipeline = new Pipeline('orders', { checkpoint: 'stream.db' })
+const orders = pipeline.connect('incoming', fromRows([{ id: 1n }, { id: 2n }]))
+await pipeline.run()
+const store = new SqliteStore('progress.db')
+const db = new DatabaseSync('orders.db')
+try {
+  db.exec('CREATE TABLE IF NOT EXISTS orders(id INTEGER)')
+  const writer = await openWriter(store, {
+    pipeline: 'orders-export',
+    source: pipeline.publicationSource(orders),
+    sinks: ['database', 'archive'],
+  })
+  await pipeline.publish(orders, writer, async (rows, delivery) => {
+    const result = delivery.sink === 'archive'
+      ? await publishFile('orders-' + delivery.token + '.txt', delivery, rows.map(r => r.id).join('\n'))
+      : await publishSqlite(db, delivery, tx => {
+          const insert = tx.prepare('INSERT INTO orders VALUES (?)')
+          for (const row of rows) insert.run(row.id)
+        })
+    return result.receipt
+  }, { batchSize: 1000 })
+} finally {
+  store.close()
+  db.close()
+}
+```
+
+Publication uses partition zero and stream row offsets. Each sink receives its own copy of the rows. SQLite commits data and token together. The file adapter verifies identical bytes at the destination. Each destination becomes visible on its own commit. The writer advances only after all receipts arrive.
+
+Run an existing pipeline once to initialize its publication identity. A full refresh creates a new generation. Choose a fresh writer pipeline name and destinations for that generation. Keep rows as ordinary records with exact integers, timestamps, bytes, nested arrays, maps or sets. The default delivery size is 1,024 rows.

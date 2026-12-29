@@ -10,6 +10,7 @@ import type { Metrics } from './quality.js';
 import { pageSize, Tables } from './tables.js';
 
 interface Metadata {
+  incarnation?: string;
   version: number;
   definitions: Map<string, string>;
   cursors: Map<string, unknown>;
@@ -146,7 +147,15 @@ export class Checkpoint {
     if ('rows' in stored) {
       for (const [name, rows] of stored.rows) tables.write(name, rows);
     }
-    return { version, definitions, cursors, offsets, tables, fullRefresh };
+    return {
+      version,
+      definitions,
+      cursors,
+      offsets,
+      tables,
+      fullRefresh,
+      ...(stored.incarnation && { incarnation: stored.incarnation }),
+    };
   }
 
   staging(state: State) {
@@ -334,6 +343,7 @@ export class Checkpoint {
       layout: next.tables.keyed.names.size ? 3 : 2,
       keyed: next.tables.keyed.names,
       version: next.version,
+      incarnation: event.fullRefresh ? event.id : (next.incarnation ?? event.id),
       definitions: next.definitions,
       lengths: next.tables.lengths,
       cursors: next.cursors,
