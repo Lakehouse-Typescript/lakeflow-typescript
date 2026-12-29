@@ -49,7 +49,7 @@ For an external destination, use a stable record key as well. In the [replay exa
 Use a SQLite checkpoint for retained stream history. Choose a compact cursor for a custom source and return `hasMore: true` while another batch is available. Each `run()` is an independent transaction. Continue while the returned update has `hasMore` set. This signal describes pending input at the time of the read. A later arrival can trigger a fresh update.
 
 ```ts
-import { Pipeline, jsonFiles } from 'lakeflow-typescript';
+import { Pipeline, jsonFiles } from 'lakeflow';
 
 const pipeline = new Pipeline('counts', { checkpoint: '.lakeflow/counts.sqlite' });
 const source = pipeline.connect('events', jsonFiles('inbox', { batchSize: 5000 }));
@@ -93,8 +93,8 @@ become visible in a single update. The same staging path supports shared
 Delta change feeds and local or REST Iceberg tables.
 
 ```ts
-import { Pipeline } from 'lakeflow-typescript';
-import { deltaChanges } from 'lakeflow-typescript/delta';
+import { Pipeline } from 'lakeflow';
+import { deltaChanges } from 'lakeflow/delta';
 
 const pipeline = new Pipeline('mirror', { checkpoint: '.lakeflow/mirror.sqlite' });
 const input = pipeline.connect('feed', deltaChanges('warehouse/orders', {
@@ -293,7 +293,7 @@ page. With `flink-typescript`, `rocksdb-typescript` and Lakeflow installed,
 run `node examples/flink.mjs` on Linux.
 
 ```ts
-import { Pipeline, fromFlinkChangelog } from 'lakeflow-typescript';
+import { Pipeline, fromFlinkChangelog } from 'lakeflow';
 
 const job = new Pipeline('daily', { checkpoint: './daily.sqlite' });
 const totals = job.incrementalView('totals', fromFlinkChangelog({
@@ -330,7 +330,7 @@ table with change data feed enabled and a durable checkpoint for each engine.
 
 ```ts
 import { Enzyme } from 'enzyme-typescript';
-import { Pipeline } from 'lakeflow-typescript';
+import { Pipeline } from 'lakeflow';
 
 const engine = new Enzyme({ checkpoint: './views.sqlite' }).registerDelta('orders', './orders');
 try {
@@ -364,7 +364,7 @@ all the projected grouping columns as non-null keys.
 Install `spark-sql` for embedded queries.
 
 ```ts
-import { sql } from 'lakeflow-typescript/sql';
+import { sql } from 'lakeflow/sql';
 
 const summary = pipeline.materializedView('summary', [orders], rows =>
   sql('SELECT count(*) AS n FROM orders WHERE cents >= $1', {
@@ -377,7 +377,7 @@ Column definitions let SQL process empty batches. The query returns named record
 
 ## Follow a shared Delta table
 
-Use `sharedDeltaChanges` from `lakeflow-typescript/sharing` with an OpenSharing recipient.
+Use `sharedDeltaChanges` from `lakeflow/sharing` with an OpenSharing recipient.
 The provider enables Change Data Feed on the source and shares its history.
 The client holds the recipient profile. The connector reads through its public methods,
 so Lakeflow can load this adapter with its built-in dependencies alone.
@@ -385,8 +385,8 @@ so Lakeflow can load this adapter with its built-in dependencies alone.
 ```ts
 import { readFile } from 'node:fs/promises';
 import { SharingClient } from 'opensharing-typescript/client';
-import { Pipeline } from 'lakeflow-typescript';
-import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
+import { Pipeline } from 'lakeflow';
+import { sharedDeltaChanges } from 'lakeflow/sharing';
 
 const client = new SharingClient(await readFile('retailer.share', 'utf8'));
 const table = { share: 'store', schema: 'sales', name: 'orders' };
@@ -432,9 +432,9 @@ Install `iceberg-typescript` and `delta-typescript` for the [runnable round trip
 Use existing tables with compatible columns and a unique, stable key. For a mirror, start with an empty destination and a fresh checkpoint. This example applies inserts, updates and deletes to Iceberg in a single merge per delivered batch.
 
 ```ts
-import { Pipeline } from 'lakeflow-typescript';
-import { deltaChanges, mergeDelta } from 'lakeflow-typescript/delta';
-import { icebergChanges, mergeIceberg } from 'lakeflow-typescript/iceberg';
+import { Pipeline } from 'lakeflow';
+import { deltaChanges, mergeDelta } from 'lakeflow/delta';
+import { icebergChanges, mergeIceberg } from 'lakeflow/iceberg';
 import { LocalTable } from 'iceberg-typescript/table';
 import { openTable } from 'delta-typescript';
 
@@ -470,8 +470,8 @@ that label, the namespace and table name, and the source table UUID and snapshot
 Credentials stay on the client.
 
 ```ts
-import { Pipeline } from 'lakeflow-typescript';
-import { icebergChanges, mergeIceberg } from 'lakeflow-typescript/iceberg';
+import { Pipeline } from 'lakeflow';
+import { icebergChanges, mergeIceberg } from 'lakeflow/iceberg';
 import { RestCatalog } from 'iceberg-typescript/rest';
 
 const catalog = await RestCatalog.connect(process.env.ICEBERG_URL!, {
@@ -514,7 +514,7 @@ Use `publishIceberg(table, rows)` or `publishDelta(table, rows)` for a dedicated
 A standard Delta table can supply a complete snapshot with the default table settings.
 
 ```ts
-import { publishIceberg } from 'lakeflow-typescript/iceberg';
+import { publishIceberg } from 'lakeflow/iceberg';
 
 const batch = new Pipeline('daily');
 const orders = batch.materializedView('orders', [], async () => (await openTable('./input')).read());

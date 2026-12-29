@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Pipeline, jsonFiles } from 'lakeflow-typescript';
+import { Pipeline, jsonFiles } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 for (const bounded of [false, true]) {

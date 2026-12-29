@@ -7,9 +7,9 @@ import { test } from 'node:test';
 import { createTable, openTable, s } from 'delta-typescript';
 import { defineSchema, required, optional, equal } from 'iceberg-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
-import { Pipeline, expect } from 'lakeflow-typescript';
-import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow-typescript/delta';
-import { icebergChanges, mergeIceberg, publishIceberg } from 'lakeflow-typescript/iceberg';
+import { Pipeline, expect } from 'lakeflow';
+import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow/delta';
+import { icebergChanges, mergeIceberg, publishIceberg } from 'lakeflow/iceberg';
 import { temporary } from './temp.mjs';
 
 const icebergSchema = defineSchema([

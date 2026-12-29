@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Pipeline, fromRows } from 'lakeflow-typescript';
+import { Pipeline, fromRows } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 test('a source position breaks timestamp ties through late changes, duplicates and restarts', async (t) => {

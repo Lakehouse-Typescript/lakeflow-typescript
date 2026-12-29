@@ -1,4 +1,4 @@
-import { Pipeline, expect, jsonFiles } from 'lakeflow-typescript';
+import { Pipeline, expect, jsonFiles } from 'lakeflow';
 
 const pipeline = new Pipeline('orders', { checkpoint: '.lakeflow/orders.sqlite' });
 const bronze = pipeline.connect('bronze', jsonFiles('inbox'));

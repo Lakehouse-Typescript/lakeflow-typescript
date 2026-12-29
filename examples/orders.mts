@@ -1,4 +1,4 @@
-import { Pipeline, expect, fromRows, runJob } from 'lakeflow-typescript';
+import { Pipeline, expect, fromRows, runJob } from 'lakeflow';
 
 const input = [
   { region: 'west', cents: 1500 },

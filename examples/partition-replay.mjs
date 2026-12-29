@@ -6,7 +6,7 @@ import { readParquet } from 'daft-typescript';
 import { SqlSession, icebergSource } from 'iceberg-sql';
 import { defineSchema, required } from 'iceberg-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
-import { Pipeline, fromPartitions } from 'lakeflow-typescript';
+import { Pipeline, fromPartitions } from 'lakeflow';
 import { Operator } from 'opendal-typescript';
 import { writeParquet } from 'parquet-typescript';
 

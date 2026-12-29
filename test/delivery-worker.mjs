@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import { openTable } from 'delta-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
-import { Pipeline } from 'lakeflow-typescript';
-import { deltaChanges, mergeDelta } from 'lakeflow-typescript/delta';
-import { icebergChanges, mergeIceberg } from 'lakeflow-typescript/iceberg';
+import { Pipeline } from 'lakeflow';
+import { deltaChanges, mergeDelta } from 'lakeflow/delta';
+import { icebergChanges, mergeIceberg } from 'lakeflow/iceberg';
 
 const [root, source, phase] = process.argv.slice(2);
 const keys = ['id'];

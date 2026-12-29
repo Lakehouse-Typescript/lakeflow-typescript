@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Pipeline } from 'lakeflow-typescript';
-import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
+import { Pipeline } from 'lakeflow';
+import { sharedDeltaChanges } from 'lakeflow/sharing';
 import { temporary } from './temp.mjs';
 
 const table = { share: 'demo', schema: 'sales', name: 'orders' };

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
-import { Pipeline } from 'lakeflow-typescript';
+import { Pipeline } from 'lakeflow';
 
 const total = Number(process.argv[2] ?? 1_000_000);
 const batchSize = Number(process.argv[3] ?? 5000);

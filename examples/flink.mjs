@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { collectSink, StreamExecutionEnvironment, TableEnvironment } from 'flink-typescript';
-import { Pipeline, fromFlinkChangelog } from 'lakeflow-typescript';
+import { Pipeline, fromFlinkChangelog } from 'lakeflow';
 import { RocksDB, WriteBatch } from 'rocksdb-typescript';
 
 const root = await mkdtemp(join(tmpdir(), 'lakeflow-flink-'));

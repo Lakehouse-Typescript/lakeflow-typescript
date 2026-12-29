@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Pipeline, expect } from 'lakeflow-typescript';
+import { Pipeline, expect } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 for (const durable of [false, true]) {

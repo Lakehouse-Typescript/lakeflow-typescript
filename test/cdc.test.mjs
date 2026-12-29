@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { Pipeline, fromRows } from 'lakeflow-typescript';
+import { Pipeline, fromRows } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 const options = {

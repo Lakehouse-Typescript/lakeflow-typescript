@@ -1,4 +1,4 @@
-import { Pipeline, fromFlinkChangelog, type FlinkChange } from 'lakeflow-typescript';
+import { Pipeline, fromFlinkChangelog, type FlinkChange } from 'lakeflow';
 
 interface Totals {
   region: string;

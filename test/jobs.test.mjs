@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { runJob } from 'lakeflow-typescript';
+import { runJob } from 'lakeflow';
 
 test('bounded concurrency, retry, task dependencies and outputs', async () => {
   let active = 0,

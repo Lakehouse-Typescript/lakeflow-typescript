@@ -3,8 +3,8 @@ import { cp, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, openTable, s } from 'delta-typescript';
-import { Pipeline } from 'lakeflow-typescript';
-import { deltaChanges } from 'lakeflow-typescript/delta';
+import { Pipeline } from 'lakeflow';
+import { deltaChanges } from 'lakeflow/delta';
 import { temporary } from './temp.mjs';
 
 async function fork(t, initial) {

@@ -1,4 +1,4 @@
-import { Pipeline, fromRows } from 'lakeflow-typescript';
+import { Pipeline, fromRows } from 'lakeflow';
 
 const flow = new Pipeline('types');
 const orders = flow.connect('orders', fromRows([{ id: 1n }]));

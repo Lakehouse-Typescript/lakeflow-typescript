@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
-import { Pipeline } from 'lakeflow-typescript';
+import { Pipeline } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 function fixture(t) {

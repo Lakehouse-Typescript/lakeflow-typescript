@@ -4,9 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createTable, openTable, s } from 'delta-typescript';
-import { Pipeline, fromRows, fileArrivals } from 'lakeflow-typescript';
-import { sql } from 'lakeflow-typescript/sql';
-import { deltaChanges, publishDelta } from 'lakeflow-typescript/delta';
+import { Pipeline, fromRows, fileArrivals } from 'lakeflow';
+import { sql } from 'lakeflow/sql';
+import { deltaChanges, publishDelta } from 'lakeflow/delta';
 import { temporary } from './temp.mjs';
 
 test('CLI plans, runs, reads, recovers and replays JSON Lines files across processes', (t) => {

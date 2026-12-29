@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Pipeline, jsonFiles } from 'lakeflow-typescript';
+import { Pipeline, jsonFiles } from 'lakeflow';
 
 const directory = await mkdtemp(join(tmpdir(), 'lakeflow-orders-'));
 try {

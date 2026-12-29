@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
-import { Pipeline, fromPartitions } from 'lakeflow-typescript';
+import { Pipeline, fromPartitions } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 test('partition readers can reuse a batch across keys and checkpoint restarts', async (t) => {

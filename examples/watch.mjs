@@ -1,4 +1,4 @@
-import { fileArrivals, runJob } from 'lakeflow-typescript';
+import { fileArrivals, runJob } from 'lakeflow';
 import pipeline from './files.mjs';
 
 const controller = new AbortController();

@@ -16,7 +16,7 @@
 
 The [orders example](README.md#quick-start) uses `dependsOn: ['refresh']` to start the report after the update succeeds. Use `dependsOn` wherever execution order matters. Independent tasks can run together, up to the job’s `concurrency` setting.
 
-To use the package in another project, run `npm pack` here and install the resulting archive with `npm install /path/to/lakeflow-typescript-0.1.0.tgz`.
+To use the package in another project, run `npm pack` here and install the resulting archive with `npm install /path/to/lakeflow-0.1.0.tgz`.
 
 ## Move changes between Iceberg and Delta Lake
 
@@ -33,7 +33,7 @@ and uses the same keyed change records as the local Delta reader.
 Save this as `sales.mts` in a project with the package installed. Run it with `node --experimental-strip-types sales.mts`.
 
 ```ts
-import { Pipeline, expect, fromRows } from 'lakeflow-typescript';
+import { Pipeline, expect, fromRows } from 'lakeflow';
 
 type Order = { cents: number };
 const orders: Order[] = [{ cents: 300 }, { cents: -50 }];
@@ -81,7 +81,7 @@ An installed package provides the `lakeflow` command in place of `node dist/cli.
 Use `fromPartitions` when each file or object has a stable key and arrives complete. This example processes one partition per update. The second update picks up a late arrival whose name sorts before the first.
 
 ```js
-import { Pipeline, fromPartitions } from 'lakeflow-typescript';
+import { Pipeline, fromPartitions } from 'lakeflow';
 
 const files = new Map([['b', [{ id: 2n, cents: 250 }]]]);
 const job = new Pipeline('sales');
@@ -100,10 +100,10 @@ Pass `{ checkpoint: 'sales.sqlite' }` to the pipeline constructor to resume acro
 
 Readers can reuse a buffer between calls. Lakeflow snapshots each batch returned by `read(key)` and each row returned by a custom `jsonFiles` decoder. Return structured-cloneable values and keep each row in a single partition distinct until the batch is ready.
 
-The [Parquet replay example](examples/partition-replay.mjs) interrupts delivery after Iceberg commits, then reopens the checkpoint and retries. A merge by order ID keeps one copy of each order. Run it in a project with local builds of `lakeflow-typescript`, `opendal-typescript`, `parquet-typescript`, `daft-typescript`, `iceberg-typescript` and `iceberg-sql` installed.
+The [Parquet replay example](examples/partition-replay.mjs) interrupts delivery after Iceberg commits, then reopens the checkpoint and retries. A merge by order ID keeps one copy of each order. Run it in a project with local builds of `lakeflow`, `opendal-typescript`, `parquet-typescript`, `daft-typescript`, `iceberg-typescript` and `iceberg-sql` installed.
 
 ```sh
-node node_modules/lakeflow-typescript/examples/partition-replay.mjs
+node node_modules/lakeflow/examples/partition-replay.mjs
 # Verified 3 orders and 720 cents
 ```
 

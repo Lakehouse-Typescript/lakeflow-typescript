@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { Pipeline } from 'lakeflow-typescript';
+import { Pipeline } from 'lakeflow';
 
 const keys = Number(process.argv[2] ?? 100_000);
 const size = Number(process.argv[3] ?? 5000);

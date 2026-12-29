@@ -1,4 +1,4 @@
-import { Pipeline, fromRows } from 'lakeflow-typescript';
+import { Pipeline, fromRows } from 'lakeflow';
 
 const p = new Pipeline('types');
 const input = p.connect('events', fromRows([{ region: 'east', store: 1, cents: 10n }]));

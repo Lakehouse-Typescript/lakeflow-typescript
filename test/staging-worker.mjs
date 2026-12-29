@@ -1,6 +1,6 @@
-import { Pipeline } from 'lakeflow-typescript';
-import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
-import { icebergChanges } from 'lakeflow-typescript/iceberg';
+import { Pipeline } from 'lakeflow';
+import { sharedDeltaChanges } from 'lakeflow/sharing';
+import { icebergChanges } from 'lakeflow/iceberg';
 
 const [checkpoint, format, phase, size] = process.argv.slice(2);
 const total = Number(size);

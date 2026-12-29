@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { writeFileSync, renameSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { deserialize, serialize } from 'node:v8';
-import { Pipeline, jsonFiles, expect } from 'lakeflow-typescript';
+import { Pipeline, jsonFiles, expect } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 function counter(count) {

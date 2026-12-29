@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Pipeline, fromRows, jsonFiles } from 'lakeflow-typescript';
+import { Pipeline, fromRows, jsonFiles } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 test('a rounded account ID rolls back the batch and exact input resumes after restart', async (t) => {

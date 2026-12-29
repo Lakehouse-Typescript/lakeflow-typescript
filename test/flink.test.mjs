@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Pipeline, expect, fromFlinkChangelog } from 'lakeflow-typescript';
+import { Pipeline, expect, fromFlinkChangelog } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 const change = (kind, row) => ({ kind, row });

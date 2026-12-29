@@ -6,8 +6,8 @@ import test from 'node:test';
 import { deserialize, serialize } from 'node:v8';
 import { defineSchema, required } from 'iceberg-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
-import { Pipeline, expect } from 'lakeflow-typescript';
-import { icebergChanges } from 'lakeflow-typescript/iceberg';
+import { Pipeline, expect } from 'lakeflow';
+import { icebergChanges } from 'lakeflow/iceberg';
 import { temporary } from './temp.mjs';
 
 const mapping = (amount) => ({

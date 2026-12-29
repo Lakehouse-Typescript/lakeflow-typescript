@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createTable, s } from 'delta-typescript';
-import { Pipeline, expect } from 'lakeflow-typescript';
-import { deltaChanges } from 'lakeflow-typescript/delta';
+import { Pipeline, expect } from 'lakeflow';
+import { deltaChanges } from 'lakeflow/delta';
 import { temporary } from './temp.mjs';
 
 const keys = ['id'];

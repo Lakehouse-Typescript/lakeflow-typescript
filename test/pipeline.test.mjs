@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { Pipeline, expect, fromRows } from 'lakeflow-typescript';
+import { Pipeline, expect, fromRows } from 'lakeflow';
 import { temporary } from './temp.mjs';
 
 test('streaming transforms see only new rows and views read full, isolated tables', async () => {

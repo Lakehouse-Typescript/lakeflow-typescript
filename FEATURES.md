@@ -13,10 +13,10 @@
 | Change data capture | `autoCdc`, `autoCdcFromSnapshot` | Current state, version history, deletes, composite keys, late feed events, snapshot comparison |
 | Recovery | `run`, `read`, `scan`, `history` | In-memory state or [durable SQLite staging](docs/pipelines.md#stage-large-commits-and-snapshot-bootstraps), range scans, atomic commits, concurrent writer detection, full refresh |
 | Jobs | `runJob`, `fileArrivals` | Task graph, bounded concurrency, upstream results, retries, conditional execution, file arrival polling |
-| SQL | `lakeflow-typescript/sql` | Parameterized embedded Spark SQL over named row sets |
-| Iceberg | `lakeflow-typescript/iceberg` | Local and [REST catalog](docs/pipelines.md#follow-an-iceberg-rest-catalog) v2 and v3 changelogs, snapshot bootstrap, keyed merges, local full-table publication |
-| Delta | `lakeflow-typescript/delta` | Versioned feed ingestion, snapshot bootstrap, keyed overwrite reconciliation, merges, full-table publication |
-| Sharing | [`lakeflow-typescript/sharing`](docs/pipelines.md#follow-a-shared-delta-table) | Checkpointed Delta change feeds from an OpenSharing recipient |
+| SQL | `lakeflow/sql` | Parameterized embedded Spark SQL over named row sets |
+| Iceberg | `lakeflow/iceberg` | Local and [REST catalog](docs/pipelines.md#follow-an-iceberg-rest-catalog) v2 and v3 changelogs, snapshot bootstrap, keyed merges, local full-table publication |
+| Delta | `lakeflow/delta` | Versioned feed ingestion, snapshot bootstrap, keyed overwrite reconciliation, merges, full-table publication |
+| Sharing | [`lakeflow/sharing`](docs/pipelines.md#follow-a-shared-delta-table) | Checkpointed Delta change feeds from an OpenSharing recipient |
 | Delivery | `deliver` | Separate offsets per stream and destination, acknowledgement after each successful batch, replay after process exit |
 | CLI | `lakeflow` | JSON plan, update, table contents and event history |
 

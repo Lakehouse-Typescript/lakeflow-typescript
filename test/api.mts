@@ -1,16 +1,11 @@
-import { Pipeline, fromRows, fromPartitions, expect, jsonFiles } from 'lakeflow-typescript';
-import { sql } from 'lakeflow-typescript/sql';
-import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow-typescript/delta';
+import { Pipeline, fromRows, fromPartitions, expect, jsonFiles } from 'lakeflow';
+import { sql } from 'lakeflow/sql';
+import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow/delta';
 import { createTable, openTable, s } from 'delta-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
 import type { RestCatalog, RestTable } from 'iceberg-typescript/rest';
 import { defineSchema, required } from 'iceberg-typescript';
-import {
-  icebergChanges,
-  mergeIceberg,
-  publishIceberg,
-  type IcebergCatalogSource,
-} from 'lakeflow-typescript/iceberg';
+import { icebergChanges, mergeIceberg, publishIceberg, type IcebergCatalogSource } from 'lakeflow/iceberg';
 
 const p = new Pipeline('types');
 const input = p.connect('events', fromRows([{ id: 1, op: 'upsert', seq: 5 }]));

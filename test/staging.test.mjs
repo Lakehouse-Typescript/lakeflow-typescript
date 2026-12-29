@@ -7,10 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { createTable, s } from 'delta-typescript';
 import { LocalTable } from 'iceberg-typescript/table';
 import { defineSchema, required } from 'iceberg-typescript';
-import { Pipeline } from 'lakeflow-typescript';
-import { deltaChanges } from 'lakeflow-typescript/delta';
-import { icebergChanges } from 'lakeflow-typescript/iceberg';
-import { sharedDeltaChanges } from 'lakeflow-typescript/sharing';
+import { Pipeline } from 'lakeflow';
+import { deltaChanges } from 'lakeflow/delta';
+import { icebergChanges } from 'lakeflow/iceberg';
+import { sharedDeltaChanges } from 'lakeflow/sharing';
 import { temporary } from './temp.mjs';
 
 for (const format of ['iceberg', 'delta']) {
