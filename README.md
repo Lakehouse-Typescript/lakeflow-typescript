@@ -2,7 +2,7 @@
 
 Build streaming tables and materialized views from typed sources in Node.js. Check each row as it arrives, update running totals and save progress in SQLite so the pipeline can resume.
 
-Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -34,6 +34,12 @@ const orders = pipeline.connect('orders', fromRows([{ region: 'west', cents: 150
 await pipeline.run();
 console.log(pipeline.read(orders)); // [{ region: 'west', cents: 1500 }]
 ```
+
+## Command line
+
+After `npm run build`, use `node dist/cli.js --help` for pipeline commands or `node dist/cli.js --version` to check the build.
+
+Use `node dist/cli.js plan ./examples/files.mjs` to inspect the file pipeline before running it. The [shared table example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#resume-a-shared-table) shows which rows a restarted pipeline receives.
 
 ## Guides
 
