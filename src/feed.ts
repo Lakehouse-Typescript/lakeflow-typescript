@@ -9,7 +9,7 @@ export interface ChangeRow extends Record<string, unknown> {
 }
 
 export interface Feed<C> {
-  format: 'Iceberg' | 'Delta';
+  format: 'Iceberg' | 'Delta' | 'Hudi';
   keys?: readonly string[] | undefined;
   batchSize: number;
   cursor: C;

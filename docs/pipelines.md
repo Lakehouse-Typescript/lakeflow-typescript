@@ -70,6 +70,7 @@ for (const batch of pipeline.scan(clean, { offset: 100, limit: 5000, batchSize: 
 | --- | --- |
 | `fromPartitions({ id, list, read, maxPartitions })` | Open up to `maxPartitions` new partitions per update. The default is one. |
 | `jsonFiles(dir, { batchSize, decode })` | Up to this many records per update across complete files. A partial file resumes at its byte offset, with size and modification time checked on restart. |
+| `hudiChanges(table, { keys, maxCommits, batchSize })` | Complete Hudi commits in requested instant order, up to 100 by default. |
 | `deltaChanges(dir, { keys, maxCommits, batchSize })` | Up to this many complete Delta versions per update. |
 | `icebergChanges(dir, { keys, maxCommits, batchSize })` | Up to this many main-branch snapshots per update. SQLite stages the starting snapshot in pages. |
 | `streamingTable` and `appendFlow` with `{ batchSize }` | Maximum input rows per flow per update. A one-time backfill records its end on its first update, then drains that prefix across runs. |
@@ -86,7 +87,7 @@ When rebuilding with a bounded source, pass `fullRefresh: true` on the first cal
 
 ### Stage large commits and snapshot bootstraps
 
-Use a file-backed checkpoint to stage Iceberg and Delta change feeds. Set
+Use a file-backed checkpoint to stage Iceberg, Delta and Hudi change feeds. Set
 `batchSize` to choose how many raw images to persist per transaction (default
 1,024). Use `maxCommits` independently to choose how many source versions
 become visible in a single update. The same staging path supports shared
@@ -379,6 +380,45 @@ const summary = pipeline.materializedView('summary', [orders], rows =>
 ```
 
 Column definitions let SQL process empty batches. The query returns named records and preserves exact bigint values.
+
+## Follow a Hudi table
+
+Use an open `hudi-typescript` table with `changePage` support. Lakeflow
+refreshes the handle at the start of each update. The [orders example](../examples/hudi.mjs)
+follows a move and a delete through separate Iceberg and Delta deliveries.
+
+```ts
+import { openTable } from 'hudi-typescript';
+import { Pipeline, hudiChanges } from 'lakeflow';
+
+const orders = await openTable('./orders');
+const pipeline = new Pipeline('shop', { checkpoint: './shop.sqlite' });
+const feed = pipeline.connect('events', hudiChanges(orders, {
+  keys: ['id'], initial: 'snapshot', maxCommits: 10,
+}));
+pipeline.autoCdc('current', feed, {
+  keys: ['id'],
+  sequenceBy: row => row._commit_version,
+  applyAsDeletes: row => row._change_type === 'delete',
+  except: ['_change_type', '_commit_version', '_commit_timestamp'],
+});
+await pipeline.run();
+```
+
+Choose a unique key for each live row. Include the partition columns for
+keys that repeat across partitions. A move emits an update for a stable
+key, or a delete and an insert when the key itself changes.
+
+The default `initial: 'history'` follows retained commits from the start.
+Snapshot mode starts with the current rows. Each page advances by whole
+commits, including maintenance with zero changes. The cursor distinguishes
+commits with the same completion time. Lakeflow uses the requested instant
+as a bigint sequence and the completion time as a Date. Reserve the three
+metadata names above and use calendar instants on the source.
+
+Keep the source history available through the last acknowledged page.
+After a schema change or restore, start with a full refresh and rebuild
+the destination from the refreshed rows.
 
 ## Follow a shared Delta table
 

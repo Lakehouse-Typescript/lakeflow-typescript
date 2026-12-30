@@ -35,3 +35,4 @@ export type { TableChange } from './merge.js';
 export type { IncrementalView } from './incremental.js';
 export { fromFlinkChangelog, type FlinkChange, type FlinkChangelogOptions } from './flink.js';
 export type { PublicationWriter } from './publish.js';
+export { hudiChanges, type HudiSource, type HudiChangeOptions, type HudiChange } from './hudi.js';

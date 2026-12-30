@@ -2,7 +2,7 @@
 
 | Area | Local API | Behavior |
 | --- | --- | --- |
-| Ingestion | `connect`, `fromRows`, [`fromPartitions`](docs/pipelines.md#immutable-partitions), `jsonFiles`, `icebergChanges`, `deltaChanges` | Append-only arrays, checkpointed immutable partitions, JSON Lines files, Iceberg and Delta change feeds, custom cursors |
+| Ingestion | `connect`, `fromRows`, [`fromPartitions`](docs/pipelines.md#immutable-partitions), `jsonFiles`, `icebergChanges`, `deltaChanges`, `hudiChanges` | Append-only arrays, checkpointed immutable partitions, JSON Lines files, Iceberg, Delta and Hudi change feeds, custom cursors |
 | Planning | `plan` | Dependency order, named flows, cycle detection, expectation metadata |
 | Streaming | `streamingTable`, `createStreamingTable`, `appendFlow` | Independent offsets, multiple sources per target, bounded backfills, one-time flows |
 | Aggregation | `aggregate`, [`aggregateByKey`](docs/pipelines.md#incremental-grouped-totals) | Running totals across a stream or by key, with durable positions and updates to affected groups |
@@ -16,6 +16,7 @@
 | SQL | `lakeflow/sql` | Parameterized embedded Spark SQL over named row sets |
 | Iceberg | `lakeflow/iceberg` | Local and [REST catalog](docs/pipelines.md#follow-an-iceberg-rest-catalog) v2 and v3 changelogs, snapshot bootstrap, keyed merges, local full-table publication |
 | Delta | `lakeflow/delta` | Versioned feed ingestion, snapshot bootstrap, keyed overwrite reconciliation, merges, full-table publication |
+| Hudi | [`hudiChanges`](docs/pipelines.md#follow-a-hudi-table) | Whole commits with snapshot bootstrap, restartable SQLite staging and keyed changes for Iceberg and Delta merges |
 | Sharing | [`lakeflow/sharing`](docs/pipelines.md#follow-a-shared-delta-table) | Checkpointed Delta change feeds from an OpenSharing recipient |
 | Delivery | `deliver` | Separate offsets per stream and destination, acknowledgement after each successful batch, replay after process exit |
 | CLI | `lakeflow` | JSON plan, update, table contents and event history |
