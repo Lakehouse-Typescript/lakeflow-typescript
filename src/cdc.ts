@@ -32,10 +32,15 @@ function checkInteger(value: unknown, key?: string) {
   }
 }
 
-export function keyOf(row: object, keys: readonly string[]) {
+export function keyOf(row: object, keys: readonly string[], mode: 'cdc' | 'group' = 'cdc') {
   return JSON.stringify(
     keys.map((key) => {
       const value = Object.hasOwn(row, key) ? Reflect.get(row, key) : undefined;
+      if (mode === 'group' && value instanceof Date) {
+        const timestamp = value.getTime();
+        if (!Number.isFinite(timestamp)) throw new Error(`Invalid grouping date: ${key}`);
+        return ['date', String(timestamp)];
+      }
       checkInteger(value, key);
       if (!scalar(value) && typeof value !== 'boolean') throw new Error(`Invalid CDC key: ${key}`);
       return [typeof value, String(value)];

@@ -177,9 +177,14 @@ const totals = pipeline.aggregateByKey(
 );
 ```
 
-Choose one or more distinct scalar keys and a separate set of accumulator fields.
+Choose one or more distinct key columns and a separate set of accumulator fields.
+Keys can hold strings, booleans, finite numbers with safe integer values, bigints
+or valid `Date` objects. Date keys group by their exact millisecond instant. A
+date, its ISO text and an epoch number each form a separate group.
 Each group starts with its own copy of the initial record. Use a synchronous reducer
-and return a plain record. `batchSize` controls the number of rows read per page.
+and return a plain record. `batchSize` controls the number of rows read per page
+and the number of active groups retained between pages. With a SQLite checkpoint,
+larger sets of changed groups spill to a temporary table during the update.
 The update metrics report new input rows in `evaluated`, changed groups in `written`
 and all groups in `total`. Increment the pipeline revision and run a full refresh
 when changing the reducer or initial values.

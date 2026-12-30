@@ -67,7 +67,10 @@
     "prepack": "npm run build",
     "test:local": "node scripts/test-local.mjs",
     "example:lakehouse": "npm run build && node examples/lakehouse.mjs",
-    "bench:stream": "npm run build && node --max-old-space-size=64 --max-semi-space-size=4 benchmarks/streaming.mjs"
+    "bench:stream": "npm run build && node --max-old-space-size=64 --max-semi-space-size=4 benchmarks/streaming.mjs",
+    "lint": "node scripts/lint.mjs",
+    "lint:folders": "node scripts/lint.mjs --folders",
+    "lint:code": "oxlint . --disable-nested-config --format unix"
   },
   "peerDependencies": {
     "delta-typescript": ">=0.1.0",
@@ -88,6 +91,7 @@
   "devDependencies": {
     "@types/node": ">=22.15.0",
     "delta-typescript": ">=0.1.0",
+    "oxlint": ">=1.95.0",
     "spark-sql": ">=0.1.0",
     "prettier": ">=3.0.0",
     "typescript": ">=5.9.0",
