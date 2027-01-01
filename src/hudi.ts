@@ -4,16 +4,16 @@ import { batchDigest } from './digest.js';
 import { changeFeed, type ChangeRow } from './feed.js';
 import { pageSize, positiveSize } from './tables.js';
 
-interface Commit {
+export interface Commit {
   readonly instant: string;
   readonly completionTime: string;
   readonly completedAtMs: number | null;
 }
-interface Position {
+export interface Position {
   readonly table: string;
   readonly commit: Commit | null;
 }
-interface HudiReader<T extends object, C extends Position> {
+export interface HudiReader<T extends object, C extends Position = Position> {
   readonly schema: { readonly fields: readonly { readonly name: string }[] };
   readonly instant: string | undefined;
   scan(options: { signal?: AbortSignal }): AsyncIterable<T>;
@@ -41,7 +41,7 @@ export interface HudiChangeOptions<T extends object> {
   signal?: AbortSignal;
 }
 
-interface HudiCursor<C extends Position> {
+export interface HudiCursor<C extends Position = Position> {
   tableId: string;
   schemaId: string;
   position: C;

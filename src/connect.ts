@@ -112,7 +112,7 @@ interface PartialFile {
   modified: number;
 }
 
-type FileCursor = string[] | { seen: string[]; partial: PartialFile };
+export type FileCursor = string[] | { seen: string[]; partial: PartialFile };
 export interface JsonFileOptions<T> {
   batchSize: number;
   decode?: (value: unknown) => T;

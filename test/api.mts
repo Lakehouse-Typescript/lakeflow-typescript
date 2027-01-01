@@ -1,4 +1,16 @@
-import { Pipeline, fromRows, fromPartitions, expect, jsonFiles } from 'lakeflow';
+import {
+  Pipeline,
+  fromRows,
+  fromPartitions,
+  expect,
+  jsonFiles,
+  hudiChanges,
+  type HudiCursor,
+  type HudiPosition,
+  type HudiCommit,
+  type HudiSource,
+  type Feed,
+} from 'lakeflow';
 import { sql } from 'lakeflow/sql';
 import { deltaChanges, mergeDelta, publishDelta } from 'lakeflow/delta';
 import { createTable, openTable, s } from 'delta-typescript';
@@ -64,6 +76,14 @@ const ice = await LocalTable.create('ice', defineSchema([required('value', 'int'
 const published: LocalTable = await publishIceberg(ice, p.read(good));
 const icebergFeed = p.connect('iceberg', icebergChanges('ice', { keys: ['value'] }));
 const snapshotId: bigint = p.read(icebergFeed)[0]!._snapshot_id;
+declare const hudiSource: HudiSource<{ id: number }>;
+const hudi = hudiChanges(hudiSource, { keys: ['id'] });
+const hudiCursor: HudiCursor = (await hudi.read(undefined)).cursor;
+const position: HudiPosition = hudiCursor.position;
+const _hudiCommit: HudiCommit | null = position.commit;
+const _hudiFeed: Feed<HudiCursor> = await hudi.openChanges!(hudiCursor);
+// @ts-expect-error The change key must be a field of the source.
+hudiChanges(hudiSource, { keys: ['missing'] });
 const deltaFeed = p.connect('delta', deltaChanges('target', { keys: ['value'] }));
 const commit: bigint = p.read(deltaFeed)[0]!._commit_version;
 const current = p.autoCdc('latest', icebergFeed, {

@@ -2,7 +2,7 @@
 
 Build streaming tables and materialized views from typed sources in Node.js. Check each row as it arrives, update running totals and save progress in SQLite so the pipeline can resume.
 
-Node.js 22.15+ · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-from-source) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/lakeflow-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Quick start
 
@@ -24,7 +24,7 @@ The script prints the totals after the second update. The table shows both updat
 
 ## Use the npm package
 
-Run `npm pack` in this checkout, then install the archive in your project with `npm install /path/to/lakeflow-0.1.0.tgz`. Import the pipeline API from `lakeflow` and use the `lakeflow` command to plan and run saved pipelines.
+[Install from source](#install-from-source) to use this checkout in another project. Import the pipeline API from `lakeflow` and use the `lakeflow` command to plan and run saved pipelines.
 
 ```ts
 import { Pipeline, fromRows } from 'lakeflow';
@@ -40,6 +40,18 @@ console.log(pipeline.read(orders)); // [{ region: 'west', cents: 1500 }]
 After `npm run build`, use `node dist/cli.js --help` for pipeline commands or `node dist/cli.js --version` to check the build.
 
 Use `node dist/cli.js plan ./examples/files.mjs` to inspect the file pipeline before running it. The [shared table example](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/independent-packages.md#resume-a-shared-table) shows which rows a restarted pipeline receives.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `lakeflow` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/lakeflow" --version
+```
 
 ## Guides
 

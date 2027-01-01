@@ -10,6 +10,7 @@ export {
 } from './pipeline.js';
 export {
   type JsonFileOptions,
+  type FileCursor,
   type PartitionOptions,
   fromPartitions,
   fileArrivals,
@@ -35,4 +36,14 @@ export type { TableChange } from './merge.js';
 export type { IncrementalView } from './incremental.js';
 export { fromFlinkChangelog, type FlinkChange, type FlinkChangelogOptions } from './flink.js';
 export type { PublicationWriter } from './publish.js';
-export { hudiChanges, type HudiSource, type HudiChangeOptions, type HudiChange } from './hudi.js';
+export type { Feed, ChangeRow } from './feed.js';
+export {
+  hudiChanges,
+  type Commit as HudiCommit,
+  type Position as HudiPosition,
+  type HudiReader,
+  type HudiCursor,
+  type HudiSource,
+  type HudiChangeOptions,
+  type HudiChange,
+} from './hudi.js';
