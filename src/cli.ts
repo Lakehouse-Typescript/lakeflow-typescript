@@ -13,7 +13,7 @@ const help = `Usage: lakeflow <command> [arguments]
   lakeflow history <module> [limit]
 
   -h, --help  Show this help
-  --version   Print the package version
+  --version   Print the installed version
 
 Example:
   lakeflow plan ./examples/files.mjs

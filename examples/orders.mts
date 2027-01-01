@@ -1,3 +1,5 @@
+// Run `npm run demo` from the repository root.
+
 import { Pipeline, expect, fromRows, runJob } from 'lakeflow';
 
 const input = [

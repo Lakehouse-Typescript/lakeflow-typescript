@@ -10,7 +10,7 @@ Run the [orders pipeline](examples/orders.mts) from the repository root to see h
 
 ```sh
 npm ci
-npm run example
+npm run demo
 ```
 
 The pipeline keeps orders with positive amounts. A new 300-cent sale in the west changes just one [grouped total](docs/pipelines.md#incremental-grouped-totals).
@@ -43,7 +43,18 @@ Use `node dist/cli.js plan ./examples/files.mjs` to inspect the file pipeline be
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `lakeflow` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `lakeflow`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `lakeflow` from that project.
 
 ```sh
 npm install

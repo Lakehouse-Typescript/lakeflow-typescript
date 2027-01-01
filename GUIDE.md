@@ -1,6 +1,6 @@
 # Lakeflow pipelines, checkpoints and connectors
 
-[Project overview and quick start](README.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
 
 - [Order tasks in a job](#order-tasks-in-a-job)
 - [Move changes between Iceberg and Delta Lake](#move-changes-between-iceberg-and-delta-lake)

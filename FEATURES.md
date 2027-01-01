@@ -1,5 +1,7 @@
 # Feature guide
 
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Guide](GUIDE.md)
+
 | Area | Local API | Behavior |
 | --- | --- | --- |
 | Ingestion | `connect`, `fromRows`, [`fromPartitions`](docs/pipelines.md#immutable-partitions), `jsonFiles`, `icebergChanges`, `deltaChanges`, `hudiChanges` | Append-only arrays, checkpointed immutable partitions, JSON Lines files, Iceberg, Delta and Hudi change feeds, custom cursors |

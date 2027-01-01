@@ -1,5 +1,7 @@
 # Pipeline guide
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md) · [Guide](../GUIDE.md)
+
 ## Sources and progress
 
 `fromRows(array)` treats the array as an append-only log. The connector compares its previous prefix with the new input. For a mutable source that replaces rows, use a snapshot view as shown below.
