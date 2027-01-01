@@ -153,3 +153,24 @@ test('an indexed cursor migrates atomically and retains earlier event decisions'
   assert.equal(metadata().cursors.get('current').groups, undefined);
   assert.equal(db.prepare("SELECT count(*) AS n FROM row_pages WHERE dataset='current'").get().n, 0);
 });
+
+test('a later CDC batch failure rolls back every key and leaves the cursor retryable', async (t) => {
+  const { checkpoint, db } = fixture(t);
+  const events = [{ id: 0, seq: 1 }];
+  function open() {
+    const p = new Pipeline('batches', { checkpoint });
+    p.autoCdc('history', p.connect('feed', source(events)), { ...options, storedAs: 2 });
+    return p;
+  }
+  await open().run();
+  for (let id = 0; id < 135; id++) events.push({ id, seq: 2, value: id === 66 ? 'x'.repeat(600000) : '' });
+  db.exec(`CREATE TRIGGER stop_batch BEFORE INSERT ON cdc_groups WHEN NEW.ordinal = 130
+    BEGIN SELECT RAISE(ABORT, 'later batch failed'); END;`);
+  await assert.rejects(open().run(), /later batch failed/);
+  const stats = () => db.prepare('SELECT count(*) AS keys, sum(row_count) AS rows FROM cdc_groups').get();
+  assert.deepEqual({ ...stats() }, { keys: 1, rows: 1 });
+  db.exec('DROP TRIGGER stop_batch');
+  await open().run();
+  assert.deepEqual({ ...stats() }, { keys: 135, rows: 136 });
+  assert.equal((await open().run()).metrics[1].written, 0);
+});

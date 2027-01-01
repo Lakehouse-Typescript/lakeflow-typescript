@@ -2,7 +2,7 @@ import { Staging } from './staging.js';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { deserialize, serialize } from 'node:v8';
 import type { KeyGroup } from './cdc.js';
 import { KeyedTables, type VisitGroup } from './keyed.js';
@@ -71,6 +71,49 @@ function transaction<T>(db: DatabaseSync, write: boolean, action: () => T): T {
     db.exec('ROLLBACK');
     throw error;
   }
+}
+
+// Keep each statement below SQLite's traditional 999-parameter limit and
+// avoid retaining many large histories while advancing a staged iterator.
+function writeGroups(
+  db: DatabaseSync,
+  pipeline: string,
+  dataset: string,
+  groups: Iterable<[string, KeyGroup]>,
+) {
+  const maxGroups = 64;
+  const maxBytes = 1024 * 1024;
+  let full: StatementSync | undefined;
+  let single: StatementSync | undefined;
+  const prepare = (count: number) =>
+    db.prepare(`INSERT INTO cdc_groups(pipeline,dataset,group_key,ordinal,events,row_count,output)
+      VALUES ${Array(count).fill('(?,?,?,?,?,?,?)').join(',')} ON CONFLICT(pipeline,dataset,group_key) DO UPDATE SET
+      events=excluded.events, row_count=excluded.row_count, output=excluded.output`);
+  const params: SQLInputValue[] = [];
+  let bytes = 0;
+  function flush() {
+    if (!params.length) return;
+    const count = params.length / 7;
+    const statement =
+      count === maxGroups
+        ? (full ??= prepare(count))
+        : count === 1
+          ? (single ??= prepare(1))
+          : prepare(count);
+    statement.run(...params);
+    params.length = 0;
+    bytes = 0;
+  }
+  for (const [key, group] of groups) {
+    const events = serialize(group.events);
+    const output = serialize(group.rows);
+    const size = events.length + output.length + Buffer.byteLength(key);
+    if (bytes + size > maxBytes) flush();
+    params.push(pipeline, dataset, key, group.ordinal, events, group.count, output);
+    bytes += size;
+    if (params.length === maxGroups * 7 || bytes >= maxBytes) flush();
+  }
+  flush();
 }
 
 /** Keep user callbacks outside the transaction. Compare versions under a write lock at commit. */
@@ -309,24 +352,9 @@ export class Checkpoint {
       db.prepare('DELETE FROM cdc_groups WHERE pipeline = ?').run(this.name);
     }
     const clear = db.prepare('DELETE FROM row_pages WHERE pipeline = ? AND dataset = ?');
-    if (tables.keyed.pending.size) {
-      const upsert =
-        db.prepare(`INSERT INTO cdc_groups(pipeline,dataset,group_key,ordinal,events,row_count,output)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(pipeline,dataset,group_key) DO UPDATE SET
-        events=excluded.events, row_count=excluded.row_count, output=excluded.output`);
-      for (const [name, batch] of tables.keyed.pending) {
-        if (!batch.start && !refresh) clear.run(this.name, name);
-        for (const [key, group] of batch.groups)
-          upsert.run(
-            this.name,
-            name,
-            key,
-            group.ordinal,
-            serialize(group.events),
-            group.count,
-            serialize(group.rows),
-          );
-      }
+    for (const [name, batch] of tables.keyed.pending) {
+      if (!batch.start && !refresh) clear.run(this.name, name);
+      writeGroups(db, this.name, name, batch.groups);
     }
     const insert = db.prepare('INSERT INTO row_pages(pipeline,dataset,end_row,data) VALUES (?,?,?,?)');
     for (const [name, { offset, rows }] of tables.pending) {
