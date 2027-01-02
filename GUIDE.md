@@ -1,7 +1,10 @@
-# Lakeflow pipelines, checkpoints and connectors
+# LakeFlow pipelines, checkpoints and connectors
 
 [Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
 
+- [Choose a module](README.md#modules)
+- [Resume and verify delivery](docs/recovery.md)
+- [Simulate and verify failures](docs/testing.md)
 - [Order tasks in a job](#order-tasks-in-a-job)
 - [Move changes between Iceberg and Delta Lake](#move-changes-between-iceberg-and-delta-lake)
 - [Declare a pipeline](#declare-a-pipeline)
@@ -74,7 +77,7 @@ node dist/cli.js history examples/files.mjs 2
 
 The gold table contains two orders totaling 400 cents. Run `node examples/watch.mjs` to process arriving files until Ctrl+C. Place each complete file in the inbox under a unique name. Use `run examples/files.mjs --full-refresh` to rebuild tables from the files currently present.
 
-Give each field in a JSON object a unique name. For example, `"id"` and `"\u0069d"` decode to the same name. Lakeflow reports the file and line for a duplicate and keeps the last successful checkpoint. After correcting a partially processed file, use `--full-refresh` to replay it.
+Give each field in a JSON object a unique name. For example, `"id"` and `"\u0069d"` decode to the same name. LakeFlow reports the file and line for a duplicate and keeps the last successful checkpoint. After correcting a partially processed file, use `--full-refresh` to replay it.
 
 An installed package provides the `lakeflow` command in place of `node dist/cli.js`. Each command loads a trusted ESM module that default-exports a Pipeline. Use a checkpoint for runs across processes. CLI output represents bigint values as decimal strings.
 
@@ -100,7 +103,7 @@ console.log(job.read(orders).map(row => row.cents)); // [250, 120]
 
 Pass `{ checkpoint: 'sales.sqlite' }` to the pipeline constructor to resume across processes. The [partition guide](docs/pipelines.md#immutable-partitions) covers batch sizes, empty files and retries.
 
-Readers can reuse a buffer between calls. Lakeflow snapshots each batch returned by `read(key)` and each row returned by a custom `jsonFiles` decoder. Return structured-cloneable values and keep each row in a single partition distinct until the batch is ready.
+Readers can reuse a buffer between calls. LakeFlow snapshots each batch returned by `read(key)` and each row returned by a custom `jsonFiles` decoder. Return structured-cloneable values and keep each row in a single partition distinct until the batch is ready.
 
 The [Parquet replay example](examples/partition-replay.mjs) interrupts delivery after Iceberg commits, then reopens the checkpoint and retries. A merge by order ID keeps one copy of each order. Run it in a project with local builds of `lakeflow`, `opendal-typescript`, `parquet-typescript`, `daft-typescript`, `iceberg-typescript` and `iceberg-sql` installed.
 
@@ -119,7 +122,7 @@ The [batching guide](docs/pipelines.md#bounded-streaming) covers source limits, 
 
 This independent implementation runs one microbatch per update in a single Node.js process. With a SQLite checkpoint, append-only tables retain their history on disk in indexed pages. A streaming update reads the rows since each flow’s last offset, and the same transaction commits new pages, progress and update metrics. Size batches for available memory and keep space on disk for retained history. AUTO CDC stores history and materialized rows by key, so each update replays only the keys in its batch. Full-table queries and in-memory mode also need room for their input or working state. The [pipeline guide](docs/pipelines.md) covers backfills, change data capture, recovery, task dependencies, and publishing to Iceberg and Delta Lake.
 
-The design follows the ingestion, transformation, and orchestration model in the [Databricks Lakeflow overview](https://www.databricks.com/blog/announcing-general-availability-databricks-lakeflow). The [declarative pipelines article](https://www.databricks.com/blog/bringing-declarative-pipelines-apache-spark-open-source-project) informed dependency planning and checkpoints. The [AUTO CDC walkthrough](https://www.databricks.com/blog/stop-hand-coding-change-data-capture-pipelines) informed the out-of-order change and snapshot examples.
+The design follows the ingestion, transformation, and orchestration model in the [Databricks LakeFlow overview](https://www.databricks.com/blog/announcing-general-availability-databricks-lakeflow). The [declarative pipelines article](https://www.databricks.com/blog/bringing-declarative-pipelines-apache-spark-open-source-project) informed dependency planning and checkpoints. The [AUTO CDC walkthrough](https://www.databricks.com/blog/stop-hand-coding-change-data-capture-pipelines) informed the out-of-order change and snapshot examples.
 
 ## Guides
 
@@ -136,4 +139,4 @@ npm pack
 
 The test command builds the library, checks the public TypeScript API and examples, then runs local unit and integration tests.
 
-For local interoperability checks, install the development dependencies in each checkout. `npm run test:local` builds isolated copies of the sources in `../iceberg-typescript` and `../delta typescript`, then compiles Lakeflow and runs the suite against those builds. Set `ICEBERG_DIR` and `DELTA_DIR` to use other checkout locations.
+For local interoperability checks, install the development dependencies in each checkout. `npm run test:local` builds isolated copies of the sources in `../iceberg-typescript` and `../delta typescript`, then compiles LakeFlow and runs the suite against those builds. Set `ICEBERG_DIR` and `DELTA_DIR` to use other checkout locations.

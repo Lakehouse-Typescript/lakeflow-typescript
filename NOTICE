@@ -1,0 +1,21 @@
+lakecheckpoints
+Copyright 2026 the lakecheckpoints authors
+Licensed under the Apache License, Version 2.0.
+
+lakediff
+Copyright 2026 the lakediff authors
+Licensed under the Apache License, Version 2.0.
+
+lakereplay
+Copyright 2026 the lakereplay authors
+Licensed under the Apache License, Version 2.0.
+
+lakesearch
+
+An independent TypeScript implementation of hybrid ranking methods.
+Reciprocal rank fusion was described by Gordon V. Cormack, Charles L. A.
+Clarke and Stefan Buettcher in "Reciprocal Rank Fusion Outperforms Condorcet
+and Individual Rank Learning Methods" (SIGIR 2009).
+
+The optional Lucene and FAISS adapters use separately installed packages.
+Apache Lucene is a project of the Apache Software Foundation.

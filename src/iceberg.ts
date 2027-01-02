@@ -1,3 +1,4 @@
+import { checkFence } from './checkpoints/fence.js';
 import { createHash } from 'node:crypto';
 import { pageSize, positiveSize } from './tables.js';
 import { mergeRows, type TableChange } from './merge.js';
@@ -198,7 +199,8 @@ export function icebergChanges(
 }
 
 /** Replace every partition in one snapshot, including partitions absent from the new result. */
-export function publishIceberg(target: LocalTable, rows: Rows) {
+export async function publishIceberg(target: LocalTable, rows: Rows) {
+  await checkFence();
   return target.replacePartitions(rows, {
     overwriteByRowFilter: true,
     expectedSnapshotId: target.currentSnapshot()?.['snapshot-id'] ?? null,
@@ -224,6 +226,7 @@ export async function mergeIceberg(
 ) {
   const columns = target.schema.fields.map((field) => field.name);
   const rows = mergeRows(changes, keys, columns);
+  await checkFence();
   if (!rows.length) return target;
   return target.mergeInto(rows, {
     keys,
@@ -238,4 +241,27 @@ export async function mergeIceberg(
       return _change_type === 'delete' ? undefined : values;
     },
   });
+}
+
+/** Bind publication to the physical table UUID so replacements require a fresh ledger. */
+export async function icebergDestination(path: string, keys: readonly string[]) {
+  const location = resolve(path);
+  const id = (await LocalTable.open(location)).uuid();
+  const columns = [...keys];
+  async function open() {
+    const table = await LocalTable.open(location);
+    if (table.uuid() !== id) throw new Error('Iceberg destination was replaced');
+    return table;
+  }
+  return {
+    name: JSON.stringify(['iceberg', id, columns]),
+    async write(rows: readonly TableChange[]) {
+      const table = await mergeIceberg(await open(), rows, columns);
+      return String(table.currentSnapshot()?.['snapshot-id'] ?? 'empty');
+    },
+    async read() {
+      const table = await open();
+      return { snapshot: String(table.currentSnapshot()?.['snapshot-id'] ?? 'empty'), rows: table.scan() };
+    },
+  };
 }

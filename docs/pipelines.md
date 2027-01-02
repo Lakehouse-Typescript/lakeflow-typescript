@@ -582,7 +582,7 @@ Use the connector's snapshot token to keep a search page aligned with a complete
 ```ts
 import { Pipeline } from 'lakeflow'
 import { icebergChanges } from 'lakeflow/iceberg'
-import { sync } from 'lakesearch'
+import { sync } from 'lakeflow/search'
 
 const input = icebergChanges('./stations', { keys: ['id'], initial: 'snapshot' })
 const pipeline = new Pipeline('map', { checkpoint: 'map.db' })
@@ -601,12 +601,14 @@ Supply your embedding function as `embed`. If the table advances between reads, 
 
 ## Publish with destination receipts
 
-Use `publish` with a dedicated lakecheckpoints writer to deliver a committed stream to several destinations. The writer owns the offsets and stores a pending range before delivery. A retry finishes that range using its original boundaries, even when new rows arrive or the batch size changes.
+Use a [managed publication](recovery.md) to track execution, delivery and readback together. The following example shows the underlying writer API.
+
+Use `publish` with a dedicated `lakeflow/checkpoints` writer to deliver a committed stream to several destinations. The writer owns the offsets and stores a pending range before delivery. A retry finishes that range using its original boundaries, even when new rows arrive or the batch size changes.
 
 ```ts
 import { Pipeline, fromRows } from 'lakeflow'
-import { openWriter, publishFile, publishSqlite } from 'lakecheckpoints'
-import { SqliteStore } from 'lakecheckpoints/sqlite'
+import { openWriter, publishFile, publishSqlite } from 'lakeflow/checkpoints'
+import { SqliteStore } from 'lakeflow/checkpoints/sqlite'
 import { DatabaseSync } from 'node:sqlite'
 
 const pipeline = new Pipeline('orders', { checkpoint: 'stream.db' })

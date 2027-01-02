@@ -4,6 +4,10 @@
 
 | Area | Local API | Behavior |
 | --- | --- | --- |
+| [Managed publication](docs/recovery.md) | `publication`, `deltaDestination`, `icebergDestination` | Resume pending receipts, check each snapshot, diagnose differences and preview repairs |
+| [Coordination](docs/checkpoints.md) | `openWriter`, `FoundationDBStore`, `SqliteStore` | Epochs, compare-and-swap, durable offsets and sink receipts |
+| [Correctness checks](docs/testing.md) | `simulateCheckpoints`, `stressCheckpoints`, `checkRegister`, `checkDeliveries` | Seeded faults, real worker histories and bounded consistency checks |
+| [Independent modules](README.md#modules) | `branch`, `pilot`, `diff`, `types`, `search`, `replay` | Review changes, plan maintenance, compare rows, preserve exact values, combine rankings and replay failures |
 | Ingestion | `connect`, `fromRows`, [`fromPartitions`](docs/pipelines.md#immutable-partitions), `jsonFiles`, `icebergChanges`, `deltaChanges`, `hudiChanges` | Append-only arrays, checkpointed immutable partitions, JSON Lines files, Iceberg, Delta and Hudi change feeds, custom cursors |
 | Planning | `plan` | Dependency order, named flows, cycle detection, expectation metadata |
 | Streaming | `streamingTable`, `createStreamingTable`, `appendFlow` | Independent offsets, multiple sources per target, bounded backfills, one-time flows |

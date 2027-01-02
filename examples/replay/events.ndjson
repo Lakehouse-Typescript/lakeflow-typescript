@@ -1,0 +1,6 @@
+{"tenant":"north","id":9007199254740992,"revision":0,"temp_mc":-4100}
+{"tenant":"north","id":9007199254740993,"revision":0,"temp_mc":-900}
+{"tenant":"north","id":9007199254740992,"revision":2,"temp_mc":-3800}
+{"tenant":"north","id":9007199254740992,"revision":1,"temp_mc":-4000}
+{"tenant":"east","id":9007199254740992,"revision":0,"temp_mc":5000}
+{"tenant":"east","id":9007199254740992,"revision":1,"deleted":true}

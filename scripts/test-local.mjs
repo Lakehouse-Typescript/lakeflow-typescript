@@ -23,7 +23,14 @@ function run(cwd, ...args) {
 try {
   copyProject(root, work, ['test', 'examples', 'tsconfig.test.json']);
   mkdirSync(modules);
-  for (const name of ['@types', 'spark-sql', 'typescript']) {
+  for (const name of [
+    '@types',
+    'spark-sql',
+    'typescript',
+    'arrow-typescript',
+    'avro-type',
+    'iceberg-catalog',
+  ]) {
     symlinkSync(join(root, 'node_modules', name), join(modules, name), 'dir');
   }
   for (const [name, directory] of [
@@ -41,7 +48,7 @@ try {
   }
   run(work, 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.json');
   run(work, 'node_modules/typescript/bin/tsc', '-p', 'tsconfig.test.json');
-  run(work, '--test', 'test/*.test.mjs');
+  run(work, '--test', 'test/**/*.test.mjs');
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

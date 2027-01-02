@@ -1,0 +1,6 @@
+{
+  "sql": "CREATE TABLE lakehouse_checkpoints_v1 ( pipeline TEXT PRIMARY KEY, version TEXT NOT NULL, value TEXT NOT NULL ) WITHOUT ROWID",
+  "pipeline": "old-ledger",
+  "version": "4",
+  "value": "v1:05d2b1fd39dc8ab604301986a52214673d718bf37a058b3182af2b7d0609dffe:{\"pipeline\":\"old-ledger\",\"source\":\"input\",\"sinks\":[\"sql\",\"map\"],\"epoch\":\"1\",\"start\":[],\"offsets\":[[0,\"3\"]],\"state\":null,\"pending\":null,\"completed\":[{\"id\":\"first\",\"digest\":\"a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e\",\"ranges\":[[0,\"0\",\"3\"]],\"signature\":\"fed3c06d7dca30886981c2d2b4120587045528f247b96e8293b3fa9c60cb39d8\",\"receipts\":[[\"sql\",\"sql\"],[\"map\",\"map\"]]}]}"
+}

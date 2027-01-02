@@ -1,5 +1,5 @@
 import { Staging } from './staging.js';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
@@ -131,13 +131,15 @@ export class Checkpoint {
     if (path) this.path = resolve(path);
   }
 
-  private withDb<T>(operation: (db: DatabaseSync) => T): T {
+  private withDb<T>(mode: 'read' | 'write', operation: (db: DatabaseSync) => T): T {
     const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-    mkdirSync(dirname(this.path!), { recursive: true });
-    const db = new DatabaseSync(this.path!);
+    const readOnly = mode === 'read';
+    if (!readOnly) mkdirSync(dirname(this.path!), { recursive: true });
+    const db = new DatabaseSync(this.path!, { readOnly });
     try {
-      db.exec(`
-        PRAGMA busy_timeout = 5000;
+      db.exec('PRAGMA busy_timeout = 5000');
+      if (!readOnly)
+        db.exec(`
         CREATE TABLE IF NOT EXISTS pipelines (name TEXT PRIMARY KEY, version INTEGER, state BLOB);
         CREATE TABLE IF NOT EXISTS row_pages (
           pipeline TEXT, dataset TEXT, end_row INTEGER, data BLOB NOT NULL,
@@ -164,16 +166,18 @@ export class Checkpoint {
     return Number(db.prepare('SELECT version FROM pipelines WHERE name = ?').get(this.name)?.version ?? 0);
   }
 
-  load(fullRefresh = false): State {
-    const stored: Stored | Legacy = this.path
-      ? this.withDb((db) => {
-          if (fullRefresh) return empty(this.version(db));
-          const row = db.prepare('SELECT state FROM pipelines WHERE name = ?').get(this.name);
-          return row ? deserialize(row.state as Uint8Array) : empty();
-        })
-      : fullRefresh
-        ? empty(this.state.version)
-        : structuredClone(this.state);
+  load(mode: 'read' | 'run' | 'refresh' = 'read'): State {
+    const fullRefresh = mode === 'refresh';
+    const stored: Stored | Legacy =
+      this.path && (mode !== 'read' || existsSync(this.path))
+        ? this.withDb(mode === 'read' ? 'read' : 'write', (db) => {
+            if (fullRefresh) return empty(this.version(db));
+            const row = db.prepare('SELECT state FROM pipelines WHERE name = ?').get(this.name);
+            return row ? deserialize(row.state as Uint8Array) : empty();
+          })
+        : fullRefresh
+          ? empty(this.state.version)
+          : structuredClone(this.state);
     if ('layout' in stored && stored.layout !== 2 && stored.layout !== 3)
       throw new Error('Unknown checkpoint layout');
     const { version, definitions, cursors, offsets } = stored;
@@ -222,7 +226,7 @@ export class Checkpoint {
       }
       return result;
     }
-    return this.withDb((db) =>
+    return this.withDb('read', (db) =>
       transaction(db, false, () => {
         checkVersion(this.version(db), version);
         const find = db.prepare(
@@ -251,7 +255,7 @@ export class Checkpoint {
       }
       return;
     }
-    this.withDb((db) =>
+    this.withDb('read', (db) =>
       transaction(db, false, () => {
         checkVersion(this.version(db), version);
         // Older node:sqlite readers truncate TEXT at NUL. Quote only on read
@@ -278,7 +282,7 @@ export class Checkpoint {
       return structuredClone(this.rows.get(name)!.slice(from, to));
     }
     // Pin the version and pages in the same read transaction. Release it before yielding to the caller.
-    return this.withDb((db) =>
+    return this.withDb('read', (db) =>
       transaction(db, false, () => {
         checkVersion(this.version(db), version);
         const pages = db.prepare(`SELECT end_row,data FROM row_pages
@@ -302,7 +306,7 @@ export class Checkpoint {
 
   position(sink: string): number {
     if (!this.path) return this.deliveries.get(sink) ?? 0;
-    return this.withDb((db) =>
+    return this.withDb('read', (db) =>
       Number(
         db.prepare('SELECT position FROM deliveries WHERE pipeline = ? AND sink = ?').get(this.name, sink)
           ?.position ?? 0,
@@ -317,7 +321,7 @@ export class Checkpoint {
       this.deliveries.set(sink, position);
       return;
     }
-    this.withDb((db) =>
+    this.withDb('write', (db) =>
       transaction(db, true, () => {
         if (this.version(db) !== version)
           throw new Error('Checkpoint changed during delivery. Retry the batch.');
@@ -337,7 +341,8 @@ export class Checkpoint {
   history(limit: number): Update[] {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Expected a positive history limit');
     if (!this.path) return structuredClone(this.updates.slice(-limit).reverse());
-    return this.withDb((db) =>
+    if (!existsSync(this.path)) return [];
+    return this.withDb('read', (db) =>
       db
         .prepare('SELECT event FROM updates WHERE name = ? ORDER BY id DESC LIMIT ?')
         .all(this.name, limit)
@@ -422,6 +427,6 @@ export class Checkpoint {
         db.prepare('INSERT INTO updates(name,event) VALUES (?,?)').run(this.name, JSON.stringify(event));
       });
     if (next?.stage) commit(next.stage.db);
-    else this.withDb(commit);
+    else this.withDb('write', commit);
   }
 }

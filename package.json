@@ -1,13 +1,20 @@
 {
   "name": "lakeflow",
   "version": "0.1.0",
-  "description": "Run incremental data pipelines, track change history and orchestrate jobs locally in TypeScript.",
+  "description": "Run, publish, verify and recover TypeScript data pipelines with table versioning, maintenance and hybrid search.",
   "keywords": [
     "lakeflow",
     "data-pipelines",
     "incremental-processing",
     "orchestration",
-    "typescript"
+    "typescript",
+    "iceberg",
+    "delta-lake",
+    "checkpoints",
+    "reconciliation",
+    "replay",
+    "schema",
+    "hybrid-search"
   ],
   "repository": {
     "type": "git",
@@ -20,7 +27,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22.15.0"
+    "node": ">=22.18"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -45,7 +52,63 @@
       "types": "./dist/iceberg.d.ts",
       "default": "./dist/iceberg.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./branch": {
+      "types": "./dist/branch/index.d.ts",
+      "default": "./dist/branch/index.js"
+    },
+    "./checkpoints": {
+      "types": "./dist/checkpoints/index.d.ts",
+      "default": "./dist/checkpoints/index.js"
+    },
+    "./checkpoints/sqlite": {
+      "types": "./dist/checkpoints/sqlite.d.ts",
+      "default": "./dist/checkpoints/sqlite.js"
+    },
+    "./diff": {
+      "types": "./dist/diff/index.d.ts",
+      "default": "./dist/diff/index.js"
+    },
+    "./pilot": {
+      "types": "./dist/pilot/index.d.ts",
+      "default": "./dist/pilot/index.js"
+    },
+    "./replay": {
+      "types": "./dist/replay/index.d.ts",
+      "default": "./dist/replay/index.js"
+    },
+    "./search": {
+      "types": "./dist/search/index.d.ts",
+      "default": "./dist/search/index.js"
+    },
+    "./search/local": {
+      "types": "./dist/search/local.d.ts",
+      "default": "./dist/search/local.js"
+    },
+    "./types": {
+      "types": "./dist/types/index.d.ts",
+      "default": "./dist/types/index.js"
+    },
+    "./types/arrow": {
+      "types": "./dist/types/arrow.d.ts",
+      "default": "./dist/types/arrow.js"
+    },
+    "./recovery": {
+      "types": "./dist/recovery/index.d.ts",
+      "default": "./dist/recovery/index.js"
+    },
+    "./simulation": {
+      "types": "./dist/simulation/index.d.ts",
+      "default": "./dist/simulation/index.js"
+    },
+    "./verification": {
+      "types": "./dist/verification/index.d.ts",
+      "default": "./dist/verification/index.js"
+    },
+    "./coordination": {
+      "types": "./dist/coordination/index.d.ts",
+      "default": "./dist/coordination/index.js"
+    }
   },
   "bin": {
     "lakeflow": "dist/cli.js"
@@ -55,29 +118,43 @@
     "examples",
     "docs",
     "FEATURES.md",
-    "GUIDE.md"
+    "GUIDE.md",
+    "NOTICE",
+    "workloads",
+    "!workloads/*.test.mjs",
+    "!workloads/*.test.mts"
   ],
   "scripts": {
     "demo": "npm run example",
     "cli": "node dist/cli.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
-    "test": "npm run build && npm run typecheck && node --test test/*.test.mjs",
+    "test": "npm run build && npm run typecheck && node --test \"test/**/*.test.mjs\"",
     "example": "npm run build && node --experimental-strip-types examples/orders.mts",
-    "format": "prettier --write src benchmarks scripts test examples package.json",
-    "format:check": "prettier --check src benchmarks scripts test examples package.json",
+    "format": "prettier --write src benchmarks scripts test examples workloads package.json",
+    "format:check": "prettier --check src benchmarks scripts test examples workloads package.json",
     "prepack": "npm run build",
     "test:local": "node scripts/test-local.mjs",
     "example:lakehouse": "npm run build && node examples/lakehouse.mjs",
     "bench:stream": "npm run build && node --max-old-space-size=64 --max-semi-space-size=4 benchmarks/streaming.mjs",
     "lint": "node scripts/lint.mjs",
     "lint:folders": "node scripts/lint.mjs --folders",
-    "lint:code": "oxlint . --disable-nested-config --format unix"
+    "lint:code": "oxlint . --disable-nested-config --format unix",
+    "test:workloads": "npm run build && node --test \"workloads/*.test.mjs\" \"workloads/*.test.mts\"",
+    "bench:workloads": "node workloads/run.mjs --benchmark",
+    "test:package": "npm run build && node scripts/package.mjs",
+    "test:search": "npm run build && node scripts/package.mjs --search",
+    "test:reference": "npm run build && node scripts/reference.mjs",
+    "bench:diff": "npm run build && node benchmarks/diff.mjs",
+    "bench:search": "npm run build && node benchmarks/search.mjs"
   },
   "peerDependencies": {
-    "delta-typescript": ">=0.1.0",
+    "delta-typescript": ">=0.5.0",
     "spark-sql": ">=0.1.0",
-    "iceberg-typescript": ">=0.7.0"
+    "iceberg-typescript": ">=0.10.0",
+    "arrow-typescript": ">=0.2.0",
+    "lucene-typescript": ">=0.1.0",
+    "faiss-typescript": ">=0.1.0"
   },
   "peerDependenciesMeta": {
     "delta-typescript": {
@@ -88,15 +165,27 @@
     },
     "iceberg-typescript": {
       "optional": true
+    },
+    "arrow-typescript": {
+      "optional": true
+    },
+    "lucene-typescript": {
+      "optional": true
+    },
+    "faiss-typescript": {
+      "optional": true
     }
   },
   "devDependencies": {
     "@types/node": ">=22.15.0",
-    "delta-typescript": ">=0.1.0",
+    "delta-typescript": ">=0.5.0",
     "oxlint": ">=1.95.0",
     "spark-sql": ">=0.1.0",
     "prettier": ">=3.0.0",
     "typescript": ">=5.9.0",
-    "iceberg-typescript": ">=0.7.0"
+    "iceberg-typescript": ">=0.10.0",
+    "arrow-typescript": ">=0.2.0",
+    "iceberg-catalog": ">=0.7.0",
+    "avro-type": ">=0.3.0"
   }
 }

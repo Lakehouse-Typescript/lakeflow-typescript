@@ -1,3 +1,4 @@
+import { checkFence } from './checkpoints/fence.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -181,7 +182,8 @@ export async function publishDelta<T extends object, W extends object>(
   target: DeltaTable<T, W>,
   rows: readonly W[],
 ) {
-  return target.overwrite(rows);
+  await checkFence();
+  return target.overwrite(rows, { retries: 0 });
 }
 
 /** Apply a keyed change batch in one Delta merge, preserving unrelated rows. */
@@ -192,10 +194,12 @@ export async function mergeDelta<T extends object, W extends object>(
 ) {
   const columns = target.schema.fields.map((field) => field.name);
   const rows = mergeRows(changes, keys, columns);
+  await checkFence();
   if (!rows.length) return target;
   const quote = (name: string) => '`' + name.replaceAll('`', '``') + '`';
   const match = (name: string) => 'target.' + quote(name) + ' <=> source.' + quote(name);
   return target.merge(rows, {
+    retries: 0,
     on: keys.map(match).join(' AND '),
     sourceSchema: {
       type: 'struct',
@@ -210,4 +214,26 @@ export async function mergeDelta<T extends object, W extends object>(
     ],
     whenNotMatched: [{ action: 'insert', condition: "source._change_type <> 'delete'" }],
   });
+}
+
+/** Open a pinned parent for every retry and preserve the original table identity. */
+export async function deltaDestination(path: string, keys: readonly string[]) {
+  const location = resolve(path);
+  const id = (await openTable(location)).metadata.id;
+  const columns = [...keys];
+  async function open() {
+    const table = await openTable(location);
+    if (table.metadata.id !== id) throw new Error('Delta destination was replaced');
+    return table;
+  }
+  return {
+    name: JSON.stringify(['delta', id, columns]),
+    async write(rows: readonly TableChange[]) {
+      return String((await mergeDelta(await open(), rows, columns)).version);
+    },
+    async read() {
+      const table = await open();
+      return { snapshot: String(table.version), rows: table.scan() };
+    },
+  };
 }

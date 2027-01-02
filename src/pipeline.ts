@@ -549,7 +549,7 @@ export class Pipeline {
     if (this.running) throw new Error('Pipeline already running');
     this.running = true;
     try {
-      const state = this.store.load(fullRefresh);
+      const state = this.store.load(fullRefresh ? 'refresh' : 'run');
       const baseVersion = state.version;
       const event: Update = {
         id: randomUUID(),
@@ -623,9 +623,19 @@ export class Pipeline {
     return state;
   }
 
-  /** Pass the stream generation as the source when opening a lakecheckpoints writer. */
+  /** Inspect a committed stream without materializing its rows or claiming a writer. */
+  publicationState(source: Stream<object>) {
+    const state = this.streamState(source);
+    return {
+      source: publicationId(this.name, source.name, state),
+      version: state.version,
+      length: state.tables.size(source.name),
+    };
+  }
+
+  /** Pass the stream generation as the source when opening a checkpoint writer. */
   publicationSource(source: Stream<object>): string {
-    return publicationId(this.name, source.name, this.streamState(source));
+    return this.publicationState(source).source;
   }
 
   /** Resume a durable multi-destination publication using the writer's single progress ledger. */
